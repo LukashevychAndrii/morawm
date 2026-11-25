@@ -5,7 +5,7 @@ project('morawm', 'c', 'cpp',
     'buildtype=debug',
     'c_std=c17',
     'cpp_std=c++20',
-    'warning_level=0',  # /W4 is passed explicitly below; meson's levels map differently
+    'warning_level=0',  # /W4 added explicitly; meson's levels differ
     'werror=true',
     'b_vscrt=static_from_buildtype',  # static CRT, like plain cl.exe
   ])
@@ -15,8 +15,7 @@ import('windows')
 cc = meson.get_compiler('c')
 inc = include_directories('src')
 
-# The version lives in meson.build (project version) and in common/version.h
-# (for the C code and the resource block). Refuse to configure when they drift.
+# Fail configure when meson.build and version.h drift apart.
 version_header = import('fs').read('src/common/version.h')
 version_parts = meson.project_version().split('.')
 
@@ -27,17 +26,14 @@ if not version_header.contains('MORA_VERSION_MAJOR ' + version_parts[0]) or \
 endif
 
 base_args = ['/W4', '/utf-8']
-# DEBUG (debug logging) follows the build type, not the debug option, so an
-# optimized build can carry symbols without turning debug logging on.
+# DEBUG logging follows build type, not the debug option.
 if get_option('buildtype') == 'debug'
   base_args += '/DDEBUG'
 endif
 add_project_arguments(base_args, language: 'c')
 add_project_arguments(['/W4', '/utf-8'], language: 'cpp')
 
-# Release builds still write morawm.pdb, so a crash stack in the log names
-# functions and source lines. /DEBUG would turn off the linker's unused-code
-# removal and folding, so both are asked for explicitly.
+# Release keeps a PDB, but /DEBUG disables /OPT:REF and /OPT:ICF.
 if not get_option('debug')
   add_project_arguments('/Z7', language: 'c')
   add_project_link_arguments(['/DEBUG', '/OPT:REF', '/OPT:ICF'], language: ['c', 'cpp'])
@@ -49,15 +45,12 @@ foreach lib : ['kernel32', 'user32', 'gdi32', 'advapi32', 'dwmapi', 'psapi',
   winlibs += cc.find_library(lib)
 endforeach
 
-# The media listener is the one C++ file (WinRT). It is always built optimized,
-# and its object is linked into every executable directly so its WinRT startup
-# state is always present.
+# Keep the WinRT listener optimized and linked directly for its startup state.
 media_lib = static_library('mora_media', 'src/media/media.cpp',
   include_directories: include_directories('src'),
   override_options: ['optimization=2', 'debug=false'])
 media_obj = media_lib.extract_objects('src/media/media.cpp')
 
-# Each module is a folder under src; every source is listed explicitly.
 log_sources = files('src/log/log.c')
 
 detector_sources = files(
@@ -112,8 +105,7 @@ bar_sources = files(
 module_sources = log_sources + detector_sources + workspace_sources \
   + keyboard_sources + manager_sources
 
-# Shared modules are compiled once and linked into every executable that needs
-# them, rather than rebuilt for each target.
+# Compile shared modules once for all targets.
 module_lib = static_library('mora_modules', module_sources,
   include_directories: inc)
 bar_lib = static_library('mora_bar', bar_sources,
@@ -134,7 +126,31 @@ executable('morawm',
   app_sources + config_sources,
   mora_res,
   include_directories: inc,
-  win_subsystem: 'windows',  # /subsystem:windows
+  win_subsystem: 'windows',
   link_with: [module_lib, bar_lib],
   objects: [media_obj],
   dependencies: winlibs)
+
+test_support = {
+  'include_directories': inc,
+  'objects': [media_obj],
+  'dependencies': winlibs,
+  'link_with': [module_lib, bar_lib],
+}
+foreach suite, names : {
+  'unit': ['window_detection', 'log', 'storage', 'config', 'workspace', 'keyboard', 'bar'],
+  'live': ['window_detection_integration', 'workspace_integration', 'config_integration', 'placement_integration'],
+}
+  foreach name : names
+    target = 'mora_' + name + '_tests'
+    sources = files('tests/' + target + '.c')
+    if name.startswith('config')
+      sources += config_sources
+    endif
+    exe = executable(target, sources, kwargs: test_support)
+    test(target, exe, suite: suite, is_parallel: false, timeout: 120)
+  endforeach
+endforeach
+
+# Run manually on a two-monitor desktop.
+executable('mora_monitors_live_tests', 'tests/mora_monitors_live_tests.c', kwargs: test_support)

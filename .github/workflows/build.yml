@@ -16,6 +16,7 @@ jobs:
       - run: pip install meson ninja
       - run: meson setup build --vsenv -Dbuildtype=release
       - run: meson compile -C build
+      - run: meson test -C build --suite unit --print-errorlogs
       - uses: actions/upload-artifact@v4
         with:
           name: morawm
