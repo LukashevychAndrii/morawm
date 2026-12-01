@@ -5,6 +5,7 @@
 #include "bar/bar.h"
 #include "common/version.h"
 #include "config/config.h"
+#include "launcher/launcher.h"
 #include "manager/manager.h"
 
 #pragma comment(lib, "user32.lib")
@@ -100,6 +101,7 @@ static BOOL mora_startup(HINSTANCE instance)
         return FALSE;
     }
 
+    mora_launcher_init(instance, mora_main_hwnd());
     mora_disable_animations();
     mora_manager_recover_windows();
     mora_manager_detect_windows();
@@ -123,6 +125,7 @@ static void mora_cleanup(void)
 
     mora_config_dispose();
     mora_unregister_hotkeys();
+    mora_launcher_dispose();
     mora_bars_destroy();
     mora_forget_monitors();
     mora_release_single_instance();

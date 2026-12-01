@@ -41,7 +41,7 @@ endif
 
 winlibs = []
 foreach lib : ['kernel32', 'user32', 'gdi32', 'advapi32', 'dwmapi', 'psapi',
-               'Shcore', 'shell32', 'ole32', 'uuid', 'windowsapp']
+               'Shcore', 'shell32', 'ole32', 'uuid', 'windowsapp', 'comctl32']
   winlibs += cc.find_library(lib)
 endforeach
 
@@ -118,7 +118,10 @@ app_sources = files(
   'src/app/hotkeys.c',
   'src/app/messages.c',
   'src/app/monitors.c',
-  'src/app/recovery.c')
+  'src/app/recovery.c',
+  'src/launcher/canvas.c',
+  'src/launcher/catalog.c',
+  'src/launcher/launcher.c')
 
 mora_res = import('windows').compile_resources('src/mora.rc')
 
@@ -138,7 +141,7 @@ test_support = {
   'link_with': [module_lib, bar_lib],
 }
 foreach suite, names : {
-  'unit': ['window_detection', 'log', 'storage', 'config', 'workspace', 'keyboard', 'bar'],
+  'unit': ['window_detection', 'log', 'storage', 'config', 'workspace', 'keyboard', 'bar', 'launcher'],
   'live': ['window_detection_integration', 'workspace_integration', 'config_integration', 'placement_integration'],
 }
   foreach name : names
@@ -146,6 +149,8 @@ foreach suite, names : {
     sources = files('tests/' + target + '.c')
     if name.startswith('config')
       sources += config_sources
+    elif name == 'launcher'
+      sources += files('src/launcher/canvas.c', 'src/launcher/catalog.c')
     endif
     exe = executable(target, sources, kwargs: test_support)
     test(target, exe, suite: suite, is_parallel: false, timeout: 120)

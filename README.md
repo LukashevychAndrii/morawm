@@ -27,6 +27,10 @@ Everything is driven by **Alt** shortcuts, and the mouse keeps working as usual.
   again.
 - **Status bar.** Workspaces with their app icons, a chip per window (click to
   focus), playing media and the clock.
+- **App launcher.** Press **Alt+Space** and type an app name to search your
+  installed Windows apps. Use the arrow keys to select a result, **Enter** to
+  open it, or **Esc** to close the popup. If another app owns **Alt+Space**,
+  MoraWM tries **Ctrl+Alt+Space**.
 - **Safe to quit.** On exit, crash, sign-out or `taskkill`, every window is put
   back where you can see it and Windows animations are restored.
 
@@ -43,6 +47,7 @@ Everything is driven by **Alt** shortcuts, and the mouse keeps working as usual.
 | **Alt+S** | Swap workspaces between this monitor and the next |
 | **Alt+T** | Cycle layout: main / columns / rows |
 | **Alt+R** | Re-tile every window on the workspace |
+| **Alt+Space** | Search for and launch an app |
 | **Alt+Shift+Space** | Float the focused window (press again to tile it) |
 | **Alt+Shift+T** | Turn tiling off / on for this workspace |
 | **Alt+Q** | Close the focused window |

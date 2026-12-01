@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include "bar/bar.h"
+#include "launcher/launcher.h"
 
 #pragma comment(lib, "user32.lib")
 
@@ -11,6 +12,17 @@ LRESULT mora_handle_bar_message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
     switch (msg) {
     case WM_HOTKEY: {
+        if (wParam == MORA_LAUNCHER_HOTKEY) {
+            if (mora_manager_pick()->held) {
+                mora_manager_cancel_pick();
+                mora_bars_refresh();
+            }
+            mora_launcher_toggle();
+
+            return 0;
+        }
+
+        mora_launcher_dismiss();
         HWND foreground = GetForegroundWindow();
 
         (void)mora_manager_dispatch_hotkey((size_t)wParam, foreground, mora_manager_hotkey_monitor(foreground));
