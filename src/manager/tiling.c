@@ -181,6 +181,9 @@ static void mora_calculate_workspace_layout(const mora_monitor_t* monitor, mora_
 
         items[tile_index].minimum = (SIZE){ max(1, constraints.minimum.cx - border.left - border.right),
             max(1, constraints.minimum.cy - border.top - border.bottom) };
+        items[tile_index].maximum = (SIZE){
+            max(0, constraints.maximum.cx - border.left - border.right),
+            max(0, constraints.maximum.cy - border.top - border.bottom) };
         indices[tile_index] = index;
 
         if (window->hwnd == workspace->focused_window) {

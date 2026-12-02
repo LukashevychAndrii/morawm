@@ -136,6 +136,7 @@ BOOL mora_workspace_tile_rect(mora_layout_config_t layout, RECT area, size_t ind
 
 typedef struct {
     SIZE minimum;
+    SIZE maximum; /* Visible size; zero means uncapped on that axis. */
     BOOL selected;
     RECT tile;
 } mora_layout_item_t;

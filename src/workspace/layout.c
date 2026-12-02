@@ -87,6 +87,26 @@ BOOL mora_workspace_tile_rect(mora_layout_config_t layout, RECT area, size_t ind
     return TRUE;
 }
 
+/* In a pair, give the neighbour space that a capped window cannot use. */
+static void fit_pair(mora_layout_kind_t kind, mora_layout_item_t* first, mora_layout_item_t* second)
+{
+    BOOL rows = kind == MORA_LAYOUT_ROWS;
+    LONG* end = rows ? &first->tile.bottom : &first->tile.right;
+    LONG* start = rows ? &second->tile.top : &second->tile.left;
+    LONG first_size = *end - (rows ? first->tile.top : first->tile.left);
+    LONG second_size = (rows ? second->tile.bottom : second->tile.right) - *start;
+    LONG first_cap = rows ? first->maximum.cy : first->maximum.cx;
+    LONG second_cap = rows ? second->maximum.cy : second->maximum.cx;
+
+    if (first_cap > 0 && first_size > first_cap) {
+        *end -= first_size - first_cap;
+    } else if (second_cap > 0 && second_size > second_cap) {
+        *end += second_size - second_cap;
+    }
+
+    *start = *end;
+}
+
 static BOOL selected_fit(mora_layout_config_t layout, RECT area,
     mora_layout_item_t* items, size_t count, size_t selected)
 {
@@ -168,10 +188,18 @@ size_t mora_layout_select(mora_layout_config_t layout, RECT area,
     }
 
     size_t slot = 0;
+    mora_layout_item_t* first = NULL;
 
     for (size_t i = 0; i < count; ++i) {
         if (items[i].selected) {
             (void)mora_workspace_tile_rect(layout, area, slot++, selected, &items[i].tile);
+            if (selected == 2) {
+                if (first) {
+                    fit_pair(layout.kind, first, &items[i]);
+                } else {
+                    first = &items[i];
+                }
+            }
         }
     }
 
