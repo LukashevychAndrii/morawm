@@ -343,6 +343,59 @@ static void test_capacity_respects_focus_and_scaled_minimums(void)
     TEST_ASSERT_EQUAL_UINT(3, mora_layout_select(config, (RECT){ -1600, 28, 0, 900 }, items, 3, 2, &oversized));
 }
 
+static void test_capped_window_gives_spare_space_to_its_neighbour(void)
+{
+    mora_layout_config_t config = { MORA_LAYOUT_COLUMNS };
+    RECT area = { 0, 30, 700, 600 };
+    mora_layout_item_t items[2] = { { .minimum = { 100, 100 }, .maximum = { 200, 0 } },
+        { .minimum = { 100, 100 } } };
+    BOOL oversized;
+
+    TEST_ASSERT_EQUAL_UINT(2, mora_layout_select(config, area, items, 2, 0, &oversized));
+    TEST_ASSERT_EQUAL_INT(0, items[0].tile.left);
+    TEST_ASSERT_EQUAL_INT(200, items[0].tile.right);
+    TEST_ASSERT_EQUAL_INT(200, items[1].tile.left);
+    TEST_ASSERT_EQUAL_INT(700, items[1].tile.right);
+
+    /* A cap on the second window moves the split the other way. */
+    items[0].maximum = (SIZE){ 0 };
+    items[1].maximum = (SIZE){ 150, 0 };
+    TEST_ASSERT_EQUAL_UINT(2, mora_layout_select(config, area, items, 2, 0, &oversized));
+    TEST_ASSERT_EQUAL_INT(550, items[0].tile.right);
+    TEST_ASSERT_EQUAL_INT(550, items[1].tile.left);
+    TEST_ASSERT_EQUAL_INT(700, items[1].tile.right);
+
+    config.kind = MORA_LAYOUT_ROWS;
+    items[1].maximum = (SIZE){ 0 };
+    items[0].maximum = (SIZE){ 0, 170 };
+    TEST_ASSERT_EQUAL_UINT(2, mora_layout_select(config, area, items, 2, 0, &oversized));
+    TEST_ASSERT_EQUAL_INT(30, items[0].tile.top);
+    TEST_ASSERT_EQUAL_INT(200, items[0].tile.bottom);
+    TEST_ASSERT_EQUAL_INT(200, items[1].tile.top);
+    TEST_ASSERT_EQUAL_INT(600, items[1].tile.bottom);
+}
+
+static void test_caps_that_fit_or_cross_the_split_keep_equal_tiles(void)
+{
+    mora_layout_config_t config = { MORA_LAYOUT_COLUMNS };
+    RECT area = { 0, 30, 700, 600 };
+    mora_layout_item_t items[3] = { { .minimum = { 100, 100 }, .maximum = { 400, 0 } },
+        { .minimum = { 100, 100 }, .maximum = { 0, 200 } }, { .minimum = { 100, 100 } } };
+    BOOL oversized;
+
+    /* A cap larger than the tile, or on the other axis, changes nothing. */
+    TEST_ASSERT_EQUAL_UINT(2, mora_layout_select(config, area, items, 2, 0, &oversized));
+    TEST_ASSERT_EQUAL_INT(350, items[0].tile.right);
+    TEST_ASSERT_EQUAL_INT(350, items[1].tile.left);
+
+    /* Only pairs are adjusted: three tiles keep their equal split. */
+    items[0].maximum = (SIZE){ 100, 0 };
+    TEST_ASSERT_EQUAL_UINT(3, mora_layout_select(config, (RECT){ 0, 30, 900, 600 }, items, 3, 0, &oversized));
+    TEST_ASSERT_EQUAL_INT(300, items[0].tile.right);
+    TEST_ASSERT_EQUAL_INT(300, items[1].tile.left);
+    TEST_ASSERT_EQUAL_INT(600, items[2].tile.left);
+}
+
 static void test_oversized_window_remains_accessible(void)
 {
     mora_layout_item_t items[2] = { { .minimum = { 1000, 800 } }, { .minimum = { 100, 100 } } };
@@ -620,6 +673,8 @@ int main(void)
     RUN_TEST(test_minimum_sizes_are_checked_per_equal_tile_in_both_axes);
     RUN_TEST(test_capacity_respects_focus_and_scaled_minimums);
     RUN_TEST(test_oversized_window_remains_accessible);
+    RUN_TEST(test_capped_window_gives_spare_space_to_its_neighbour);
+    RUN_TEST(test_caps_that_fit_or_cross_the_split_keep_equal_tiles);
     RUN_TEST(test_mixed_operations_preserve_all_list_invariants);
     RUN_TEST(test_swaps_preserve_order_focus_and_membership);
     RUN_TEST(test_exchange_across_workspaces_trades_places_and_focus);

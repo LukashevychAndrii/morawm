@@ -41,6 +41,12 @@ static LRESULT CALLBACK fixture_proc(HWND hwnd, UINT message, WPARAM wparam, LPA
             info->ptMinTrackSize.y = height;
         }
 
+        LONG max_width = (LONG)(INT_PTR)GetPropW(hwnd, L"Test.MaxWidth");
+
+        if (max_width) {
+            info->ptMaxTrackSize.x = max_width;
+        }
+
         return 0;
     }
 
@@ -677,6 +683,29 @@ static void test_minimum_sizes_overflow_cycle_and_restore_when_space_returns(voi
     TEST_ASSERT_NULL(GetPropW(first, L"MoraWM.ParkedFrom"));
 }
 
+static void test_capped_window_hands_its_spare_width_to_the_neighbour(void)
+{
+    HWND capped = fixture(), wide = fixture();
+    RECT a, b;
+
+    SetPropW(capped, L"Test.MaxWidth", (HANDLE)250);
+    TEST_ASSERT_TRUE(track(capped));
+    TEST_ASSERT_TRUE(track(wide));
+    mora_manager_tile();
+    TEST_ASSERT_EQUAL_UINT(2, layout()->count);
+    settle();
+    TEST_ASSERT_TRUE(GetWindowRect(capped, &a));
+    TEST_ASSERT_TRUE(GetWindowRect(wide, &b));
+    (void)DwmGetWindowAttribute(capped, DWMWA_EXTENDED_FRAME_BOUNDS, &a, sizeof(a));
+    (void)DwmGetWindowAttribute(wide, DWMWA_EXTENDED_FRAME_BOUNDS, &b, sizeof(b));
+    /* Spare space beside the capped window goes to its neighbour. */
+    TEST_ASSERT_INT_WITHIN(2, MONITORS[0].work_area.left, a.left);
+    TEST_ASSERT_LESS_OR_EQUAL(250, a.right - a.left);
+    TEST_ASSERT_INT_WITHIN(2, a.right, b.left);
+    TEST_ASSERT_INT_WITHIN(2, MONITORS[0].work_area.right, b.right);
+    assert_tile_interiors_do_not_overlap(capped, wide);
+}
+
 static void test_unreported_minimum_is_learned_after_placement_settles(void)
 {
     HWND first = fixture(), second = fixture();
@@ -1241,6 +1270,7 @@ int main(void)
     RUN_TEST(test_close_and_minimize_keep_the_current_workspace_in_either_event_order);
     RUN_TEST(test_background_close_does_not_steal_focus_or_block_workspace_activation);
     RUN_TEST(test_minimum_sizes_overflow_cycle_and_restore_when_space_returns);
+    RUN_TEST(test_capped_window_hands_its_spare_width_to_the_neighbour);
     RUN_TEST(test_unreported_minimum_is_learned_after_placement_settles);
     RUN_TEST(test_oversized_and_rejected_placements_have_a_stable_fallback);
     RUN_TEST(test_rows_and_minimizing_a_tile_restore_overflow);
