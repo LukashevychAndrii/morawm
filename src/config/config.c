@@ -8,6 +8,20 @@
 
 static mora_config_t g_config;
 
+static mora_index_t mora_rule_workspace(const mora_config_launch_t* rule,
+    const mora_workspace_state_t* state)
+{
+    if (rule->placement.workspace != MORA_INVALID_INDEX) {
+        return rule->placement.workspace;
+    }
+
+    if (rule->placement.monitor == MORA_INVALID_INDEX || rule->placement.monitor >= state->monitor_count) {
+        return MORA_INVALID_INDEX;
+    }
+
+    return state->active_workspace[rule->placement.monitor];
+}
+
 static BOOL mora_route_window(const tracked_window_t* window, mora_index_t* workspace)
 {
     if (!window || !window->pid) {
@@ -23,26 +37,14 @@ static BOOL mora_route_window(const tracked_window_t* window, mora_index_t* work
             continue;
         }
 
-        if (rule->placement.workspace == MORA_INVALID_INDEX && rule->placement.monitor == MORA_INVALID_INDEX) {
-            continue;
-        }
-
         if (!mora_config_process_matches(window->pid, rule->pid)) {
             continue;
         }
 
-        mora_index_t target = rule->placement.workspace;
+        mora_index_t target = mora_rule_workspace(rule, mora_manager_state());
 
         if (target == MORA_INVALID_INDEX) {
-            const mora_workspace_state_t* state = mora_manager_state();
-
-            target = rule->placement.monitor < state->monitor_count
-                ? state->active_workspace[rule->placement.monitor]
-                : MORA_INVALID_INDEX;
-
-            if (target == MORA_INVALID_INDEX) {
-                continue;
-            }
+            continue;
         }
 
         *workspace = target;
@@ -108,22 +110,6 @@ void mora_config_apply_workspaces(void)
     }
 }
 
-/* The workspace a rule sends windows to: its own, or the one shown on its
- * monitor; MORA_INVALID_INDEX when the rule names neither. */
-static mora_index_t mora_rule_workspace(const mora_config_launch_t* rule,
-    const mora_workspace_state_t* state)
-{
-    if (rule->placement.workspace != MORA_INVALID_INDEX) {
-        return rule->placement.workspace;
-    }
-
-    if (rule->placement.monitor == MORA_INVALID_INDEX || rule->placement.monitor >= state->monitor_count) {
-        return MORA_INVALID_INDEX;
-    }
-
-    return state->active_workspace[rule->placement.monitor];
-}
-
 static size_t mora_move_program_windows(const DWORD* pids, size_t pid_count,
     mora_index_t workspace)
 {
@@ -132,7 +118,7 @@ static size_t mora_move_program_windows(const DWORD* pids, size_t pid_count,
     size_t count = 0;
     size_t capacity = 0;
 
-    /* A move reorders the tracked windows, so they are collected first. */
+    /* Moving reorders windows, so collect first. */
     for (size_t i = 0; i < state->windows.count; ++i) {
         const tracked_window_t* window = &state->windows.entries[i];
 
@@ -170,8 +156,6 @@ static size_t mora_move_program_windows(const DWORD* pids, size_t pid_count,
     return count;
 }
 
-/* A rule whose program is already running starts nothing: the program's
- * windows move to the rule's workspace instead. FALSE to launch as usual. */
 static BOOL mora_adopt_running_program(mora_config_launch_t* rule, ULONGLONG now)
 {
     DWORD pids[MORA_CONFIG_MAX_PROCESSES];
@@ -193,8 +177,6 @@ static BOOL mora_adopt_running_program(mora_config_launch_t* rule, ULONGLONG now
             moved, workspace + 1);
     }
 
-    /* Its windows keep being routed for a minute, like a launch's, so one
-     * opened right after startup still lands in the workspace. */
     rule->launched = TRUE;
     rule->pid = pids[0];
     rule->deadline = now + MORA_CONFIG_MATCH_MS;

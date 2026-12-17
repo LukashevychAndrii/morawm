@@ -42,11 +42,15 @@ typedef struct {
     HFONT label_font;
     HFONT title_font;
     HFONT symbol_font;
+    HBITMAP mark;
+    HDC buffer_dc;
+    HBITMAP buffer;
+    int buffer_width;
+    int buffer_height;
     mora_index_t hot_workspace;
     UINT slot_icons[MORA_WORKSPACE_COUNT];
     BOOL tracking_mouse;
 
-    /* Set while the window procedure paints; a nested WM_PAINT is refused. */
     BOOL painting;
 
     struct {
@@ -76,12 +80,14 @@ void mora_draw_divider(const mora_bar_t* bar, HDC dc, int x);
 void mora_draw_text(HDC dc, const wchar_t* text, RECT rect, COLORREF color, UINT format);
 int mora_text_width(HDC dc, const wchar_t* text);
 
-void mora_draw_mark(HDC dc, int left, int top, int size);
+HBITMAP mora_bar_mark_bitmap(int size);
+void mora_draw_mark(HDC dc, HBITMAP mark, int left, int top, int size);
 
 typedef struct {
     HWND hwnd;
     int size;
     HBITMAP image;
+    HDC dc;
     wchar_t program[MAX_PATH];
 } mora_icon_entry_t;
 

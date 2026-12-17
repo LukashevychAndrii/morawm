@@ -167,8 +167,6 @@ static void mora_parse_exec(mora_config_t* config, const wchar_t* begin, const w
     mora_index_t monitor = MORA_INVALID_INDEX;
     const wchar_t* command_end = end;
 
-    /* "workspace N" / "monitor N" are peeled off the END of the line, one
-     * pair at a time, so the command itself may contain those words. */
     for (;;) {
         const wchar_t* tail = mora_trim_end(begin, command_end);
 
@@ -256,8 +254,7 @@ static void mora_parse_exec(mora_config_t* config, const wchar_t* begin, const w
 static void mora_parse_line(const wchar_t* begin, const wchar_t* end, size_t number,
     mora_config_t* config)
 {
-    /* A # at the start of a line or after whitespace begins a comment, so a #
-     * inside a path or URL is kept. */
+    /* # starts a comment only at line start or after whitespace. */
     for (const wchar_t* scan = begin; scan < end; ++scan) {
         if (*scan == L'#' && (scan == begin || scan[-1] == L' ' || scan[-1] == L'\t')) {
             end = scan;
@@ -265,7 +262,6 @@ static void mora_parse_line(const wchar_t* begin, const wchar_t* end, size_t num
         }
     }
 
-    /* A stray CR from a CRLF file is not part of the line. */
     while (end > begin && (end[-1] == L' ' || end[-1] == L'\t' || end[-1] == L'\r')) {
         --end;
     }

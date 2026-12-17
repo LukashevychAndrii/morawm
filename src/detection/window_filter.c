@@ -2,8 +2,6 @@
 
 #include <wchar.h>
 
-/* Pure classification: decides from facts already read, never calls Win32. */
-
 static const wchar_t* const MORA_BLACKLIST_CLASSES[] = {
     L"Shell_TrayWnd",
     L"Shell_SecondaryTrayWnd",
@@ -22,8 +20,8 @@ static const wchar_t* const MORA_BLACKLIST_CLASSES[] = {
     L"IHWindowClass",
 };
 
-/* Matched as substrings of the upper-cased process image path. */
 static const wchar_t* const MORA_BLACKLIST_PROCESSES[] = {
+    L"\\SYSTEMAPPS\\",
     L"SEARCHUI.EXE",
     L"SHELLEXPERIENCEHOST.EXE",
     L"LOCKAPP.EXE",
@@ -35,7 +33,6 @@ static const wchar_t* const MORA_BLACKLIST_PROCESSES[] = {
 
 static BOOL mora_is_popup(const mora_window_snapshot_t* snapshot)
 {
-    /* Win11 Settings and other UWP apps are CoreWindow + WS_POPUP without a Win32 caption. */
     if (!(snapshot->style & WS_POPUP) || snapshot->is_core_window) {
         return FALSE;
     }
@@ -163,10 +160,6 @@ BOOL mora_is_process_path_blacklisted(const wchar_t* process_path)
         return FALSE;
     }
 
-    if (mora_contains_ci(process_path, L"\\SYSTEMAPPS\\")) {
-        return TRUE;
-    }
-
     for (size_t i = 0; i < _countof(MORA_BLACKLIST_PROCESSES); i++) {
         if (mora_contains_ci(process_path, MORA_BLACKLIST_PROCESSES[i])) {
             return TRUE;
@@ -178,43 +171,26 @@ BOOL mora_is_process_path_blacklisted(const wchar_t* process_path)
 
 const wchar_t* mora_window_filter_name(mora_window_filter_result_t result)
 {
-    switch (result) {
-    case MORA_WINDOW_FILTER_ACCEPTED: return L"ACCEPTED";
+    static const wchar_t* const NAMES[] = {
+        [MORA_WINDOW_FILTER_ACCEPTED] = L"ACCEPTED",
+        [MORA_WINDOW_FILTER_NOT_VISIBLE] = L"NOT_VISIBLE",
+        [MORA_WINDOW_FILTER_HUNG] = L"HUNG",
+        [MORA_WINDOW_FILTER_MINIMIZED] = L"MINIMIZED",
+        [MORA_WINDOW_FILTER_SYSTEM_WINDOW] = L"SYSTEM_WINDOW",
+        [MORA_WINDOW_FILTER_CLASS_BLACKLISTED] = L"CLASS_BLACKLISTED",
+        [MORA_WINDOW_FILTER_NON_ROOT] = L"NON_ROOT",
+        [MORA_WINDOW_FILTER_CHILD] = L"CHILD",
+        [MORA_WINDOW_FILTER_POPUP] = L"POPUP",
+        [MORA_WINDOW_FILTER_OWNED] = L"OWNED",
+        [MORA_WINDOW_FILTER_TOOL] = L"TOOL",
+        [MORA_WINDOW_FILTER_NOACTIVATE] = L"NOACTIVATE",
+        [MORA_WINDOW_FILTER_CLOAKED] = L"CLOAKED",
+        [MORA_WINDOW_FILTER_EMPTY_RECT] = L"EMPTY_RECT",
+        [MORA_WINDOW_FILTER_OTHER_DESKTOP] = L"OTHER_DESKTOP",
+        [MORA_WINDOW_FILTER_PROCESS_BLACKLISTED] = L"PROCESS_BLACKLISTED",
+        [MORA_WINDOW_FILTER_ELEVATED] = L"ELEVATED",
+        [MORA_WINDOW_FILTER_UWP_PENDING] = L"UWP_PENDING",
+    };
 
-    case MORA_WINDOW_FILTER_NOT_VISIBLE: return L"NOT_VISIBLE";
-
-    case MORA_WINDOW_FILTER_HUNG: return L"HUNG";
-
-    case MORA_WINDOW_FILTER_MINIMIZED: return L"MINIMIZED";
-
-    case MORA_WINDOW_FILTER_SYSTEM_WINDOW: return L"SYSTEM_WINDOW";
-
-    case MORA_WINDOW_FILTER_CLASS_BLACKLISTED: return L"CLASS_BLACKLISTED";
-
-    case MORA_WINDOW_FILTER_NON_ROOT: return L"NON_ROOT";
-
-    case MORA_WINDOW_FILTER_CHILD: return L"CHILD";
-
-    case MORA_WINDOW_FILTER_POPUP: return L"POPUP";
-
-    case MORA_WINDOW_FILTER_OWNED: return L"OWNED";
-
-    case MORA_WINDOW_FILTER_TOOL: return L"TOOL";
-
-    case MORA_WINDOW_FILTER_NOACTIVATE: return L"NOACTIVATE";
-
-    case MORA_WINDOW_FILTER_CLOAKED: return L"CLOAKED";
-
-    case MORA_WINDOW_FILTER_EMPTY_RECT: return L"EMPTY_RECT";
-
-    case MORA_WINDOW_FILTER_OTHER_DESKTOP: return L"OTHER_DESKTOP";
-
-    case MORA_WINDOW_FILTER_PROCESS_BLACKLISTED: return L"PROCESS_BLACKLISTED";
-
-    case MORA_WINDOW_FILTER_ELEVATED: return L"ELEVATED";
-
-    case MORA_WINDOW_FILTER_UWP_PENDING: return L"UWP_PENDING";
-
-    default: return L"UNKNOWN";
-    }
+    return result >= 0 && (size_t)result < _countof(NAMES) ? NAMES[result] : L"UNKNOWN";
 }

@@ -19,11 +19,9 @@ typedef enum {
     MORA_WINDOW_FILTER_EMPTY_RECT,
     MORA_WINDOW_FILTER_OTHER_DESKTOP,
     MORA_WINDOW_FILTER_PROCESS_BLACKLISTED,
-    /* Owned by a process with a higher integrity level than MoraWM, which
-     * Windows does not let MoraWM move or hide. */
+    /* Higher integrity than MoraWM: cannot be moved or hidden. */
     MORA_WINDOW_FILTER_ELEVATED,
-    /* Accepted so far, but a UWP frame whose hosted app is not attached yet.
-     * Classify again shortly; treat as accepted if it never resolves. */
+    /* UWP frame whose hosted app is not attached yet. */
     MORA_WINDOW_FILTER_UWP_PENDING,
 } mora_window_filter_result_t;
 
@@ -54,17 +52,14 @@ const wchar_t* mora_window_filter_name(mora_window_filter_result_t result);
 void mora_detect_windows(mora_window_detect_callback_t on_window, void* context);
 BOOL mora_is_tiling_candidate(HWND hwnd);
 BOOL mora_is_workspace_candidate(HWND hwnd);
-/* Owned by a process with a higher integrity level than MoraWM. */
 BOOL mora_is_window_elevated(HWND hwnd);
-/* Covers its whole monitor without a caption and is not maximized: F11
- * browsers, video players, borderless games. Shell windows never count. */
+/* Borderless, uncaptioned window covering its monitor (fullscreen apps/games). */
 BOOL mora_is_fullscreen_window(HWND hwnd);
 mora_window_filter_result_t mora_classify_window(HWND hwnd);
 
 BOOL mora_is_class_name_blacklisted(const wchar_t* class_name);
 BOOL mora_is_process_path_blacklisted(const wchar_t* process_path);
 
-/* "C:\dir\app.exe" -> "app.exe"; handles both separators. */
 const wchar_t* mora_file_name(const wchar_t* path);
 BOOL mora_is_app_frame_host_path(const wchar_t* path);
 BOOL mora_process_image_path(DWORD pid, wchar_t* path, size_t capacity);

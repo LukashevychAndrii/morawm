@@ -10,7 +10,6 @@
 
 static int mora_paint_media_buttons(mora_bar_t* bar, HDC dc, int right)
 {
-    /* Segoe Fluent Icons / MDL2 Assets: Previous, Play, Pause, Next. */
     const wchar_t symbols[MORA_MEDIA_BUTTON_COUNT] = { MORA_GLYPH_PREVIOUS,
         g_bar_media.playing ? MORA_GLYPH_PAUSE : MORA_GLYPH_PLAY, MORA_GLYPH_NEXT };
     HGDIOBJ old_font = SelectObject(dc, bar->symbol_font);

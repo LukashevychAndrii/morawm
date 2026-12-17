@@ -62,7 +62,7 @@ static BOOL mora_previous_foreground_disappeared(void)
         (!IsWindow(g_last_foreground) || IsIconic(g_last_foreground) || !IsWindowVisible(g_last_foreground));
 }
 
-static BOOL mora_recover_lost_foreground(BOOL parked_window)
+static BOOL mora_recover_lost_foreground(BOOL tracked_window)
 {
     if (mora_previous_foreground_disappeared()) {
         mora_guard_workspace(g_last_workspace);
@@ -70,7 +70,7 @@ static BOOL mora_recover_lost_foreground(BOOL parked_window)
         return TRUE;
     }
 
-    if (parked_window && g_guard_workspace != MORA_INVALID_INDEX && GetTickCount64() < g_guard_until &&
+    if (tracked_window && g_guard_workspace != MORA_INVALID_INDEX && GetTickCount64() < g_guard_until &&
         mora_workspace_is_active(&g_state, g_guard_workspace)) {
         mora_focus_workspace(g_guard_workspace);
 
@@ -176,8 +176,12 @@ BOOL mora_manager_handle_event(DWORD event, HWND hwnd)
     case EVENT_OBJECT_SHOW:
     case EVENT_OBJECT_UNCLOAKED:
     case EVENT_SYSTEM_MINIMIZEEND:
-        if (!tracked && !mora_discover_window(hwnd, event != EVENT_SYSTEM_MINIMIZEEND)) {
-            return FALSE;
+        if (!tracked) {
+            if (!mora_discover_window(hwnd, event != EVENT_SYSTEM_MINIMIZEEND)) {
+                return FALSE;
+            }
+            mora_sync_workspace_visibility_ex(FALSE);
+            return TRUE;
         }
         break;
 
@@ -193,11 +197,11 @@ BOOL mora_manager_handle_event(DWORD event, HWND hwnd)
         return FALSE;
     }
 
-    mora_sync_workspace_visibility();
+    BOOL changed = mora_sync_workspace_visibility_ex(TRUE);
 
     if (event == EVENT_SYSTEM_MINIMIZESTART && lost_focus && IsIconic(hwnd)) {
         mora_guard_workspace(workspace);
     }
 
-    return TRUE;
+    return changed;
 }

@@ -21,36 +21,46 @@ static UINT mora_monitor_dpi(const mora_monitor_t* monitor)
     return monitor->dpi ? monitor->dpi : mora_dpi_of_monitor(monitor->hmonitor);
 }
 
-static void mora_free_fonts(mora_bar_t* bar)
+static void mora_free_bar_resources(mora_bar_t* bar)
 {
     if (bar->label_font) {
         DeleteObject(bar->label_font);
     }
-
     if (bar->title_font) {
         DeleteObject(bar->title_font);
     }
-
     if (bar->symbol_font) {
         DeleteObject(bar->symbol_font);
     }
+    if (bar->mark) {
+        DeleteObject(bar->mark);
+    }
+    if (bar->buffer_dc) {
+        DeleteDC(bar->buffer_dc);
+    }
+    if (bar->buffer) {
+        DeleteObject(bar->buffer);
+    }
 
     bar->label_font = bar->title_font = bar->symbol_font = NULL;
+    bar->mark = NULL;
+    bar->buffer = NULL;
+    bar->buffer_dc = NULL;
 }
 
-/* Metrics and fonts for the monitor's scale, rebuilt only when it changed. */
 static BOOL mora_set_bar_dpi(mora_bar_t* bar, UINT dpi)
 {
     if (bar->label_font && bar->dpi == dpi) {
         return TRUE;
     }
 
-    mora_free_fonts(bar);
+    mora_free_bar_resources(bar);
     bar->dpi = dpi;
     bar->metrics = mora_bar_metrics(dpi);
     bar->label_font = mora_create_font(bar->metrics.font_height, FW_NORMAL);
     bar->title_font = mora_create_font(bar->metrics.title_height, FW_LIGHT);
     bar->symbol_font = mora_create_symbol_font(bar->metrics.button_glyph);
+    bar->mark = mora_bar_mark_bitmap(bar->metrics.mark);
 
     return bar->label_font && bar->title_font && bar->symbol_font;
 }
@@ -97,7 +107,7 @@ static void mora_destroy_bar(mora_bar_t* bar)
         DestroyWindow(bar->hwnd);
     }
 
-    mora_free_fonts(bar);
+    mora_free_bar_resources(bar);
     *bar = (mora_bar_t){ 0 };
 }
 

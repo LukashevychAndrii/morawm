@@ -9,7 +9,7 @@ static BOOL mora_canvas_surface(HDC* dc, HBITMAP* bitmap, HGDIOBJ* old, UINT32**
     BITMAPINFO info = { .bmiHeader = {
         .biSize = sizeof(BITMAPINFOHEADER),
         .biWidth = width,
-        .biHeight = -height, /* Top-down rows. */
+        .biHeight = -height,
         .biPlanes = 1,
         .biBitCount = 32,
         .biCompression = BI_RGB,
@@ -67,19 +67,13 @@ BOOL mora_canvas_resize(mora_canvas_t* canvas, int width, int height)
 
 static UINT32 mora_premultiply(COLORREF color, unsigned alpha)
 {
-    return alpha << 24 | (GetRValue(color) * alpha / 255) << 16 |
-        (GetGValue(color) * alpha / 255) << 8 | GetBValue(color) * alpha / 255;
+    unsigned red = GetRValue(color) * alpha / 255;
+    unsigned green = GetGValue(color) * alpha / 255;
+    unsigned blue = GetBValue(color) * alpha / 255;
+
+    return alpha << 24 | red << 16 | green << 8 | blue;
 }
 
-/* x * keep / 255, rounded, without a division. */
-static unsigned mora_scale255(unsigned x, unsigned keep)
-{
-    unsigned value = x * keep + 128;
-
-    return (value + (value >> 8)) >> 8;
-}
-
-/* Source-over blend of a premultiplied pixel. */
 static void mora_blend(UINT32* target, UINT32 source)
 {
     unsigned alpha = source >> 24;
@@ -94,15 +88,11 @@ static void mora_blend(UINT32* target, UINT32 source)
 
     unsigned keep = 255 - alpha;
     UINT32 old = *target;
-    UINT32 result = 0;
+    unsigned red = min(((source >> 16) & 0xff) + ((((old >> 16) & 0xff) * keep + 127) / 255), 255u);
+    unsigned green = min(((source >> 8) & 0xff) + ((((old >> 8) & 0xff) * keep + 127) / 255), 255u);
+    unsigned blue = min((source & 0xff) + (((old & 0xff) * keep + 127) / 255), 255u);
 
-    for (int shift = 0; shift < 32; shift += 8) {
-        unsigned value = (source >> shift & 0xff) + mora_scale255(old >> shift & 0xff, keep);
-
-        result |= (UINT32)min(value, 255u) << shift;
-    }
-
-    *target = result;
+    *target = alpha << 24 | red << 16 | green << 8 | blue;
 }
 
 static BOOL mora_canvas_bound(const mora_canvas_t* canvas, RECT* rect)
@@ -235,7 +225,6 @@ void mora_canvas_text(mora_canvas_t* canvas, HFONT font, const wchar_t* text, in
         return;
     }
 
-    /* White text on black: each pixel's brightness is its coverage. */
     mora_canvas_clear_scratch(canvas, area);
     HGDIOBJ old = SelectObject(canvas->scratch_dc, font);
     HRGN region = CreateRectRgnIndirect(&area);
@@ -295,18 +284,19 @@ UINT32* mora_canvas_render_icon(mora_canvas_t* canvas, HICON icon, int size)
     DrawIconEx(canvas->scratch_dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
     GdiFlush();
 
-    /* Icons without an alpha channel come out with alpha 0: treat drawn pixels as opaque. */
     BOOL has_alpha = FALSE;
 
     for (int y = 0; y < size; ++y) {
         memcpy(pixels + (size_t)y * size, canvas->scratch + (size_t)y * canvas->width, (size_t)size * sizeof(UINT32));
     }
-    for (size_t i = 0; i < (size_t)size * size && !has_alpha; ++i) {
-        has_alpha = pixels[i] >> 24 != 0;
+    for (size_t i = 0; i < (size_t)size * size; ++i) {
+        has_alpha |= (pixels[i] >> 24) != 0;
     }
-    for (size_t i = 0; !has_alpha && i < (size_t)size * size; ++i) {
-        if (pixels[i]) {
-            pixels[i] |= 0xff000000;
+    if (!has_alpha) {
+        for (size_t i = 0; i < (size_t)size * size; ++i) {
+            if (pixels[i]) {
+                pixels[i] |= 0xff000000;
+            }
         }
     }
 
@@ -331,14 +321,6 @@ void mora_canvas_blit(mora_canvas_t* canvas, const UINT32* pixels, int left, int
     }
 }
 
-void mora_canvas_icon(mora_canvas_t* canvas, HICON icon, int left, int top, int size)
-{
-    UINT32* pixels = mora_canvas_render_icon(canvas, icon, size);
-
-    mora_canvas_blit(canvas, pixels, left, top, size);
-    free(pixels);
-}
-
 void mora_canvas_present(const mora_canvas_t* canvas, HWND layered, const RECT* dirty)
 {
     if (!canvas->pixels) {
@@ -361,7 +343,7 @@ void mora_canvas_present(const mora_canvas_t* canvas, HWND layered, const RECT* 
 
     GdiFlush();
     if (!UpdateLayeredWindowIndirect(layered, &info) && dirty) {
-        info.prcDirty = NULL; /* The first update must send the whole surface. */
+        info.prcDirty = NULL;
         UpdateLayeredWindowIndirect(layered, &info);
     }
 }

@@ -7,17 +7,12 @@
 #pragma comment(lib, "msimg32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define MORA_DIVIDER_LENGTH_NUMERATOR 2
-#define MORA_DIVIDER_LENGTH_DENOMINATOR 5
-
 void mora_fill_rect(HDC dc, RECT rect, COLORREF color)
 {
     SetDCBrushColor(dc, color);
     FillRect(dc, &rect, (HBRUSH)GetStockObject(DC_BRUSH));
 }
 
-/* GDI has no anti-aliasing, so coverage comes from each pixel's distance to
- * the rounded rectangle's edge and the result is alpha-blended. */
 void mora_fill_round_rect(HDC dc, RECT rect, int radius, COLORREF color)
 {
     int width = rect.right - rect.left, height = rect.bottom - rect.top;
@@ -64,7 +59,7 @@ void mora_fill_round_rect(HDC dc, RECT rect, int radius, COLORREF color)
 
 void mora_draw_divider(const mora_bar_t* bar, HDC dc, int x)
 {
-    int length = bar->metrics.height * MORA_DIVIDER_LENGTH_NUMERATOR / MORA_DIVIDER_LENGTH_DENOMINATOR;
+    int length = bar->metrics.height * 2 / 5;
     int top = (bar->metrics.height - length) / 2;
 
     mora_fill_rect(dc, (RECT){ x, top, x + bar->metrics.hairline, top + length }, THEME.divider);

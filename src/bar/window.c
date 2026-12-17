@@ -72,10 +72,7 @@ LRESULT CALLBACK mora_bar_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
     switch (msg) {
     case WM_PAINT:
-        /* Painting classifies windows, and a COM call in there pumps this
-         * thread's queue: the same bar can get a second WM_PAINT while it
-         * paints. The outer paint covers the whole bar, so the inner one is
-         * dropped rather than resuming with the chip list half met. */
+        /* A COM call during paint can pump a nested WM_PAINT; drop it. */
         if (bar->painting) {
             ValidateRect(hwnd, NULL);
 

@@ -4,7 +4,6 @@
 
 #pragma comment(lib, "Shcore.lib")
 
-/* Bounded so a slow app cannot stall every retile on the UI thread. */
 #define MORA_MINIMUM_QUERY_MS 20
 
 void mora_forget_placement_constraints(tracked_window_t* window)
@@ -16,10 +15,7 @@ void mora_forget_placement_constraints(tracked_window_t* window)
     placement->failed = FALSE;
 }
 
-/* Outer size limits of the window in `dpi` pixels, as the app reports them.
- * A window without WS_SIZEBOX is fixed-size: its current size is both its
- * minimum and its maximum. Returns FALSE, with the current size as minimum
- * and no cap, when the app did not answer WM_GETMINMAXINFO. */
+/* Queries app size limits; FALSE if WM_GETMINMAXINFO did not answer. */
 static BOOL mora_query_size(HWND hwnd, UINT dpi, SIZE* minimum, SIZE* maximum)
 {
     RECT rect = { 0 };
@@ -33,9 +29,7 @@ static BOOL mora_query_size(HWND hwnd, UINT dpi, SIZE* minimum, SIZE* maximum)
         return TRUE;
     }
 
-    /* WM_GETMINMAXINFO is a system message: Windows marshals the structure.
-     * Seed the documented defaults, since some apps only override one axis.
-     * The reply is in the target app's coordinate space, not the caller's. */
+    /* Seed documented defaults; the reply is in the target app's DPI. */
     UINT window_dpi = mora_dpi_of_window(hwnd);
 
     MINMAXINFO info = { 0 };
@@ -58,10 +52,7 @@ static BOOL mora_query_size(HWND hwnd, UINT dpi, SIZE* minimum, SIZE* maximum)
         minimum->cy = max(1, MulDiv(reported_min.y, (int)dpi, (int)window_dpi));
     }
 
-    /* The app may cap its own size, such as a Bitvise terminal whose grid
-     * fixes the width. A cap only counts on an axis the app changed: an
-     * untouched ptMaxTrackSize axis is the system default, far beyond any
-     * tile, and must not shrink a window that can actually fill its tile. */
+    /* Only a cap differing from the system default counts on that axis. */
     POINT reported_max = info.ptMaxTrackSize;
     BOOL sane = reported_max.x > 0 && reported_max.y > 0 &&
         reported_max.x <= INT16_MAX && reported_max.y <= INT16_MAX;
@@ -91,14 +82,12 @@ mora_window_constraints_t mora_window_constraints(tracked_window_t* window, HMON
         (void)GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi, &dpi_y);
     }
 
-    /* Queried on every layout: apps can change their limits without resizing. */
     SIZE reported_min, reported_max;
     BOOL answered = mora_query_size(window->hwnd, dpi, &reported_min, &reported_max);
     BOOL same_dpi = placement->constraints_dpi == dpi;
 
     if (!answered && same_dpi && placement->constraints_known) {
-        /* Once tiled, the current size is ours, not the app's: keep the last
-         * answer so a slow app cannot ratchet its minimum up to its tile. */
+        /* Keep the last answer if a slow app times out. */
         reported_min = placement->reported_minimum;
         reported_max = placement->reported_maximum;
     }
@@ -121,12 +110,10 @@ mora_window_constraints_t mora_window_constraints(tracked_window_t* window, HMON
         .maximum = reported_max,
     };
 
-    /* The cap only ever shrinks a window to a size it can take; an observed
-     * size above the reported cap wins, since the app really took it. */
+    /* Observed size above a reported cap wins. */
     if (constraints.maximum.cx > 0) {
         constraints.maximum.cx = max(constraints.maximum.cx, constraints.minimum.cx);
     }
-
     if (constraints.maximum.cy > 0) {
         constraints.maximum.cy = max(constraints.maximum.cy, constraints.minimum.cy);
     }

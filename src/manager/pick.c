@@ -29,8 +29,8 @@ wchar_t mora_manager_pick_key_of(HWND hwnd)
 
 BOOL mora_manager_window_reachable(const tracked_window_t* window)
 {
-    return window->tileable &&
-        ((window->overflow && window->hidden_by_workspace) || mora_is_workspace_candidate(window->hwnd));
+    return window->tileable && (window->overflow ||
+        (window->hidden == FALSE && IsWindowVisible(window->hwnd) && IsIconic(window->hwnd) == FALSE));
 }
 
 static void mora_window_name(const tracked_window_t* window, wchar_t* name, size_t capacity)

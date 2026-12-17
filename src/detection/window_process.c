@@ -66,8 +66,7 @@ BOOL mora_process_image_path(DWORD pid, wchar_t* path, size_t capacity)
     return result;
 }
 
-/* UWP apps are hosted by ApplicationFrameHost; resolve to the hosted app's
- * process through its child windows when available. */
+/* Resolve UWP apps hosted by ApplicationFrameHost to their child process. */
 BOOL mora_window_image_path(HWND hwnd, wchar_t* path, size_t capacity)
 {
     DWORD pid = 0;
@@ -116,9 +115,7 @@ static DWORD mora_get_integrity_level(HANDLE process)
     return level;
 }
 
-/* UIPI denies SetWindowPos and ShowWindow from a lower integrity level, so a
- * window of a more privileged process can be neither tiled nor parked. The
- * frame host's level counts for UWP apps, since it owns the frame. */
+/* UIPI blocks moving/hiding higher-integrity windows; the UWP frame host owns the frame. */
 BOOL mora_is_window_elevated(HWND hwnd)
 {
     static DWORD own_level = MAXDWORD;
@@ -127,7 +124,6 @@ BOOL mora_is_window_elevated(HWND hwnd)
         own_level = mora_get_integrity_level(GetCurrentProcess());
     }
 
-    /* Without its own level MoraWM cannot compare, so it tries every window. */
     if (own_level == 0) {
         return FALSE;
     }

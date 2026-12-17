@@ -11,18 +11,22 @@
 #pragma comment(lib, "user32.lib")
 
 #define MORA_ICON_CACHE_CAPACITY 256
-/* Icons are rendered this many times larger, then averaged down: GDI's own
- * icon scaling is nearest-neighbour, which is what made them look pixelated. */
+/* Oversample then average for smooth icons (GDI scaling is nearest-neighbour). */
 #define MORA_ICON_OVERSAMPLE 4
+#define MORA_ICON_SAMPLES (MORA_ICON_OVERSAMPLE * MORA_ICON_OVERSAMPLE)
 #define MORA_ICON_QUERY_TIMEOUT_MS 50
 static mora_icon_entry_t g_icons[MORA_ICON_CACHE_CAPACITY];
 static size_t g_icon_count;
 
 static void mora_icon_release(mora_icon_entry_t* entry)
 {
+    if (entry->dc) {
+        DeleteDC(entry->dc);
+    }
     if (entry->image) {
         DeleteObject(entry->image);
     }
+    *entry = (mora_icon_entry_t){ 0 };
 }
 
 void mora_icons_clear(void)
@@ -57,7 +61,6 @@ static HICON mora_window_icon(HWND hwnd)
     for (size_t i = 0; i < ARRAYSIZE(KINDS); ++i) {
         DWORD_PTR icon = 0;
 
-        /* A hung program must not stall the bar. */
         if (SendMessageTimeoutW(hwnd, WM_GETICON, KINDS[i], 0, SMTO_ABORTIFHUNG, MORA_ICON_QUERY_TIMEOUT_MS, &icon) && icon) {
             return (HICON)icon;
         }
@@ -98,7 +101,6 @@ static HBITMAP mora_render_icon(HICON icon, int size)
 
         for (int y = 0; y < size; ++y) {
             for (int x = 0; x < size; ++x) {
-                /* On black the colour is already premultiplied by coverage. */
                 UINT sum[4] = { 0 };
 
                 for (int sy = 0; sy < MORA_ICON_OVERSAMPLE; ++sy) {
@@ -109,12 +111,12 @@ static HBITMAP mora_render_icon(HICON icon, int size)
                         sum[0] += black[at] & 0xFF;
                         sum[1] += black[at] >> 8 & 0xFF;
                         sum[2] += black[at] >> 16 & 0xFF;
-                        sum[3] += alpha < 0 ? 0 : alpha > 255 ? 255 : alpha;
+                        sum[3] += (UINT)min(max(alpha, 0), 255);
                     }
                 }
 
-                enum { N = MORA_ICON_OVERSAMPLE * MORA_ICON_OVERSAMPLE };
-                pixels[y * size + x] = sum[3] / N << 24 | sum[2] / N << 16 | sum[1] / N << 8 | sum[0] / N;
+                pixels[y * size + x] = sum[3] / MORA_ICON_SAMPLES << 24 | sum[2] / MORA_ICON_SAMPLES << 16 |
+                    sum[1] / MORA_ICON_SAMPLES << 8 | sum[0] / MORA_ICON_SAMPLES;
             }
         }
     }
@@ -155,8 +157,7 @@ const mora_icon_entry_t* mora_icon_for_window(const tracked_window_t* window, in
 
     mora_process_image_path(window->pid, entry.program, _countof(entry.program));
 
-    /* Store apps all run in ApplicationFrameHost, whose file icon is generic:
-     * ask their window instead, and never group them together. */
+    /* UWP apps share ApplicationFrameHost.exe; use window icons and unique keys. */
     BOOL hosted = entry.program[0] && mora_is_app_frame_host_path(entry.program);
     HICON extracted = NULL;
 
@@ -179,6 +180,16 @@ const mora_icon_entry_t* mora_icon_for_window(const tracked_window_t* window, in
     }
 
     entry.image = icon ? mora_render_icon(icon, size) : NULL;
+    if (entry.image) {
+        entry.dc = CreateCompatibleDC(NULL);
+        if (entry.dc) {
+            SelectObject(entry.dc, entry.image);
+        }
+        else {
+            DeleteObject(entry.image);
+            entry.image = NULL;
+        }
+    }
 
     if (extracted) {
         DestroyIcon(extracted);
@@ -193,7 +204,6 @@ const mora_icon_entry_t* mora_icon_for_window(const tracked_window_t* window, in
     return &g_icons[g_icon_count++];
 }
 
-/* Visible windows left to right, then top to bottom; minimized ones last. */
 typedef struct {
     const tracked_window_t* window;
     BOOL minimized;
@@ -226,7 +236,8 @@ UINT mora_bar_workspace_icons(const mora_workspace_state_t* state, mora_index_t 
             continue;
         }
 
-        mora_icon_order_t item = { window, IsIconic(window->hwnd), mora_manager_window_origin(window->hwnd) };
+        mora_icon_order_t item = { window, IsIconic(window->hwnd),
+            (POINT){ window->rect.left, window->rect.top } };
         UINT at = windows++;
 
         for (; at > 0 && mora_icon_order_before(&item, &order[at - 1]); --at) {
@@ -273,16 +284,11 @@ UINT mora_bar_workspace_icons(const mora_workspace_state_t* state, mora_index_t 
 
 void mora_draw_icon(HDC dc, const mora_icon_entry_t* entry, int left, int top, BYTE opacity)
 {
-    HDC memory = CreateCompatibleDC(dc);
-
-    if (!memory) {
+    if (!entry || !entry->dc || !entry->image) {
         return;
     }
 
-    HGDIOBJ old = SelectObject(memory, entry->image);
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA };
 
-    AlphaBlend(dc, left, top, entry->size, entry->size, memory, 0, 0, entry->size, entry->size, blend);
-    SelectObject(memory, old);
-    DeleteDC(memory);
+    AlphaBlend(dc, left, top, entry->size, entry->size, entry->dc, 0, 0, entry->size, entry->size, blend);
 }

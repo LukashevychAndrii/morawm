@@ -53,8 +53,6 @@ void mora_request_monitor_refresh(void)
     }
 }
 
-/* Keep polling deferred windows while any remain, without resetting the
- * interval on every event. */
 static void mora_schedule_pending_retry(void)
 {
     if (g_pending_timer_active || !mora_manager_has_pending_windows() || !mora_main_hwnd()) {
@@ -100,7 +98,10 @@ static void CALLBACK mora_win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND h
     }
 
     mora_schedule_pending_retry();
-    mora_bars_refresh();
+
+    if (changed || event == EVENT_SYSTEM_FOREGROUND) {
+        mora_bars_refresh();
+    }
 }
 
 void mora_event_hooks_shutdown(void)

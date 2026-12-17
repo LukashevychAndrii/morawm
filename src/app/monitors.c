@@ -13,7 +13,6 @@
 #pragma comment(lib, "Shcore.lib")
 #pragma comment(lib, "user32.lib")
 
-/* Monitors beyond capacity are only counted, so too many can be reported. */
 static mora_monitor_t g_monitors[MORA_WORKSPACE_COUNT];
 static size_t g_monitor_count = 0;
 
@@ -75,18 +74,16 @@ static BOOL mora_monitor_has_visible_taskbar(HMONITOR hmonitor)
     return FALSE;
 }
 
-/* The work area already leaves out a visible taskbar and includes an
- * auto-hidden one. A taskbar hidden some other way (by a tool, or with none on
- * this monitor) can still hold its space, so the whole monitor is used then. */
-static RECT mora_usable_area(HMONITOR hmonitor)
+/* A hidden taskbar may still reserve work area; use the full monitor then. */
+static BOOL mora_monitor_usable_area(HMONITOR hmonitor, MONITORINFOEXW* info, RECT* area)
 {
-    MONITORINFO info = { .cbSize = sizeof(info) };
-
-    if (!GetMonitorInfoW(hmonitor, &info)) {
-        return (RECT){ 0 };
+    *info = (MONITORINFOEXW){ .cbSize = sizeof(*info) };
+    if (!GetMonitorInfoW(hmonitor, (MONITORINFO*)info)) {
+        return FALSE;
     }
+    *area = mora_monitor_has_visible_taskbar(hmonitor) ? info->rcWork : info->rcMonitor;
 
-    return mora_monitor_has_visible_taskbar(hmonitor) ? info.rcWork : info.rcMonitor;
+    return !IsRectEmpty(area);
 }
 
 typedef struct {
@@ -98,19 +95,18 @@ static BOOL CALLBACK mora_monitor_enum_proc(HMONITOR hmonitor, HDC hdc, LPRECT r
 {
     (void)hdc; (void)rect;
     mora_monitor_list_t* list = (mora_monitor_list_t*)data;
-    MONITORINFOEXW info = { .cbSize = sizeof(info) };
-    RECT area = mora_usable_area(hmonitor);
+    MONITORINFOEXW info;
+    RECT area;
 
-    if (IsRectEmpty(&area) || !GetMonitorInfoW(hmonitor, (MONITORINFO*)&info)) {
+    if (!mora_monitor_usable_area(hmonitor, &info, &area)) {
         return TRUE;
     }
 
     if (list->count < MORA_WORKSPACE_COUNT) {
-        UINT dpi = mora_dpi_of_monitor(hmonitor);
-
         mora_monitor_t* monitor = &list->monitors[list->count];
 
-        *monitor = (mora_monitor_t){ .hmonitor = hmonitor, .work_area = area, .dpi = dpi,
+        *monitor = (mora_monitor_t){ .hmonitor = hmonitor, .work_area = area,
+            .dpi = mora_dpi_of_monitor(hmonitor),
             .primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0 };
         wcscpy_s(monitor->device, _countof(monitor->device), info.szDevice);
     }
@@ -128,8 +124,7 @@ static int mora_compare_monitors(const void* a, const void* b)
     if (first->left != second->left) {
         return first->left < second->left ? -1 : 1;
     }
-
-    return (first->top > second->top) - (first->top < second->top);
+    return first->top < second->top ? -1 : first->top > second->top ? 1 : 0;
 }
 
 static size_t mora_enumerate_monitors(mora_monitor_t monitors[MORA_WORKSPACE_COUNT])
@@ -189,8 +184,7 @@ void mora_refresh_monitors(void)
     mora_monitor_t found[MORA_WORKSPACE_COUNT];
     size_t count = mora_enumerate_monitors(found);
 
-    /* None while every display is off or the session is switching: keep the
-     * current layout until displays return. More than supported: ignore. */
+    /* Keep the current layout while displays are off or switching. */
     if (count == 0 || count > _countof(found) || !g_manager_initialized) {
         return;
     }
@@ -207,11 +201,9 @@ void mora_refresh_monitors(void)
 
     mora_log(L"displays changed: %zu monitor%ls", count, count == 1 ? L"" : L"s");
 
-    ZeroMemory(g_monitors, sizeof(g_monitors));
     memcpy(g_monitors, found, count * sizeof(*found));
     g_monitor_count = count;
     mora_log_monitors();
-    /* Bars first: the manager keeps their space free and focuses them. */
     (void)mora_bars_set_monitors(g_monitors, count);
     (void)mora_manager_set_monitors(g_monitors, count);
     mora_bars_refresh();

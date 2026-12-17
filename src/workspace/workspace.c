@@ -14,7 +14,6 @@ BOOL mora_workspaces_init(mora_workspace_state_t* state, size_t monitor_count)
         return FALSE;
     }
 
-    /* Refuse to silently leak a state that was never disposed. */
     if (state->monitor_count || state->windows.entries) {
         return FALSE;
     }
@@ -25,6 +24,7 @@ BOOL mora_workspaces_init(mora_workspace_state_t* state, size_t monitor_count)
         state->workspaces[i] = (workspace_t){
             .monitor_index = i % (mora_index_t)monitor_count,
             .layout = { .kind = MORA_LAYOUT_MAIN },
+            .layout_dirty = TRUE,
         };
         state->active_workspace[i] = i < monitor_count ? i : MORA_INVALID_INDEX;
     }
@@ -59,11 +59,13 @@ BOOL mora_workspace_activate(mora_workspace_state_t* state, mora_index_t monitor
         return FALSE;
     }
 
-    /* A workspace visible on another monitor is not stolen. */
     if (mora_workspace_is_active(state, workspace) && state->workspaces[workspace].monitor_index != monitor) {
         return FALSE;
     }
 
+    if (state->workspaces[workspace].monitor_index != monitor) {
+        state->workspaces[workspace].layout_dirty = TRUE;
+    }
     state->workspaces[workspace].monitor_index = monitor;
     state->active_workspace[monitor] = workspace;
 
@@ -88,9 +90,14 @@ BOOL mora_workspace_place(mora_workspace_state_t* state, mora_index_t workspace,
 
         if (displaced != MORA_INVALID_INDEX) {
             state->workspaces[displaced].monitor_index = other;
+            state->workspaces[displaced].layout_dirty = TRUE;
         }
+        state->workspaces[workspace].layout_dirty = TRUE;
     }
 
+    if (state->workspaces[workspace].monitor_index != monitor) {
+        state->workspaces[workspace].layout_dirty = TRUE;
+    }
     state->workspaces[workspace].monitor_index = monitor;
     state->active_workspace[monitor] = workspace;
 
@@ -106,8 +113,6 @@ BOOL mora_workspace_swap_monitors(mora_workspace_state_t* state, mora_index_t fi
     mora_index_t a = state->active_workspace[first];
     mora_index_t b = state->active_workspace[second];
 
-    /* Both monitors show a workspace whenever they exist; refuse rather than
-     * index workspaces[] with MORA_INVALID_INDEX if that invariant ever breaks. */
     if (a == MORA_INVALID_INDEX || b == MORA_INVALID_INDEX) {
         return FALSE;
     }
@@ -116,6 +121,8 @@ BOOL mora_workspace_swap_monitors(mora_workspace_state_t* state, mora_index_t fi
     state->workspaces[b].monitor_index = first;
     state->active_workspace[first] = b;
     state->active_workspace[second] = a;
+    state->workspaces[a].layout_dirty = TRUE;
+    state->workspaces[b].layout_dirty = TRUE;
 
     return TRUE;
 }
@@ -153,11 +160,7 @@ BOOL mora_workspaces_set_monitors(mora_workspace_state_t* state, size_t monitor_
         shown[active[moved]] = TRUE;
     }
 
-    /* Every new monitor needs one of the workspaces not already shown. Pick
-     * in three widening passes so the obvious candidates win: first the
-     * workspaces the configuration prefers for that monitor, then any
-     * workspace whose configured monitor is this one, then whatever is left.
-     * Surviving monitors (a monitor was unplugged) keep their workspace. */
+    /* Fill new monitors in widening passes: preferred, matching target, any. */
     for (int pass = 0; pass < 3; ++pass) {
         for (mora_index_t m = 0; m < monitor_count; ++m) {
             for (mora_index_t w = 0; w < MORA_WORKSPACE_COUNT && active[m] == MORA_INVALID_INDEX; ++w) {
@@ -167,12 +170,14 @@ BOOL mora_workspaces_set_monitors(mora_workspace_state_t* state, size_t monitor_
 
                 active[m] = w;
                 shown[w] = TRUE;
+                break;
             }
         }
     }
 
     for (mora_index_t w = 0; w < MORA_WORKSPACE_COUNT; ++w) {
         state->workspaces[w].monitor_index = target[w];
+        state->workspaces[w].layout_dirty = TRUE;
     }
 
     for (mora_index_t m = 0; m < MORA_WORKSPACE_COUNT; ++m) {
@@ -237,6 +242,7 @@ static tracked_window_t take_window(mora_workspace_state_t* state, mora_index_t 
         workspace->focused_window = focus_after(state, index);
     }
 
+    workspace->layout_dirty = TRUE;
     --workspace->window_count;
     memmove(&windows->entries[index], &windows->entries[index + 1],
         (windows->count - index - 1) * sizeof(*windows->entries));
@@ -253,6 +259,7 @@ static mora_index_t append_window(mora_workspace_state_t* state, mora_index_t wo
 
     state->windows.entries[index] = *window;
     state->windows.entries[index].workspace_index = workspace_index;
+    workspace->layout_dirty = TRUE;
     ++workspace->window_count;
 
     if (!workspace->focused_window) {
@@ -272,7 +279,6 @@ mora_index_t mora_workspace_add_window(mora_workspace_state_t* state, mora_index
         return MORA_INVALID_INDEX;
     }
 
-    /* Copy first: `window` may alias array storage that allocation can move. */
     tracked_window_t copy = *window;
     window_array_t* windows = &state->windows;
 
@@ -323,8 +329,6 @@ BOOL mora_workspace_move_window(mora_workspace_state_t* state, HWND hwnd, mora_i
         return TRUE;
     }
 
-    /* An empty hidden workspace belongs to no monitor in particular: it joins
-     * the one its first window came from. */
     workspace_t* destination = &state->workspaces[workspace];
 
     if (destination->window_count == 0 && !mora_workspace_is_active(state, workspace)) {
@@ -346,7 +350,12 @@ BOOL mora_workspace_remember_focus(mora_workspace_state_t* state, HWND hwnd)
         return FALSE;
     }
 
-    state->workspaces[state->windows.entries[index].workspace_index].focused_window = hwnd;
+    workspace_t* workspace = &state->workspaces[state->windows.entries[index].workspace_index];
+
+    if (workspace->focused_window != hwnd) {
+        workspace->focused_window = hwnd;
+        workspace->layout_dirty = TRUE;
+    }
 
     return TRUE;
 }
@@ -370,6 +379,7 @@ BOOL mora_workspace_swap_windows(mora_workspace_state_t* state, HWND first_hwnd,
 
     entries[a] = entries[b];
     entries[b] = first;
+    state->workspaces[entries[a].workspace_index].layout_dirty = TRUE;
 
     return TRUE;
 }
@@ -407,6 +417,8 @@ BOOL mora_workspace_exchange_windows(mora_workspace_state_t* state, HWND first_h
     if (second_space->focused_window == second_hwnd) {
         second_space->focused_window = first_hwnd;
     }
+    first_space->layout_dirty = TRUE;
+    second_space->layout_dirty = TRUE;
 
     return TRUE;
 }
@@ -426,11 +438,13 @@ BOOL mora_workspace_move_to_front(mora_workspace_state_t* state, HWND hwnd)
         ++front;
     }
 
-    /* Windows of other workspaces in between shift too, keeping their order. */
-    tracked_window_t window = entries[index];
+    if (front != index) {
+        tracked_window_t window = entries[index];
 
-    memmove(&entries[front + 1], &entries[front], (index - front) * sizeof(*entries));
-    entries[front] = window;
+        memmove(&entries[front + 1], &entries[front], (index - front) * sizeof(*entries));
+        entries[front] = window;
+        state->workspaces[window.workspace_index].layout_dirty = TRUE;
+    }
 
     return TRUE;
 }
@@ -442,6 +456,7 @@ BOOL mora_workspace_set_layout(mora_workspace_state_t* state, mora_index_t works
     }
 
     state->workspaces[workspace].layout = layout;
+    state->workspaces[workspace].layout_dirty = TRUE;
 
     return TRUE;
 }

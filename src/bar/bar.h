@@ -3,18 +3,14 @@
 #include "common/limits.h"
 #include "manager/manager.h"
 
-/* Messages the bar does not consume are offered to this handler first.
- * Set *handled to TRUE to skip DefWindowProc. */
+/* Unhandled bar messages go here first; set *handled to skip DefWindowProc. */
 typedef LRESULT (*mora_bar_message_handler_t)(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, BOOL* handled);
 
-/* Creates one bar per monitor and fills in each monitor's bar_hwnd and
- * reserved_top. Call before mora_manager_init so the manager sees both. */
+/* Creates one bar per monitor; fills monitor bar_hwnd and reserved_top. */
 BOOL mora_bars_create(HINSTANCE instance, mora_monitor_t* monitors, size_t count,
     mora_bar_message_handler_t handler);
 void mora_bars_destroy(void);
-/* Matches the bars to a new set of monitors after displays changed: moves and
- * rescales existing bars, creates or destroys the difference, and fills in
- * bar_hwnd and reserved_top. The first bar is kept, since it owns the hotkeys. */
+/* Resizes/creates/destroys bars to match monitors; keeps the first bar. */
 BOOL mora_bars_set_monitors(mora_monitor_t* monitors, size_t count);
 
 void mora_bars_refresh(void);
@@ -61,3 +57,5 @@ int mora_bar_slot_width(const mora_bar_metrics_t* metrics, UINT icons);
 int mora_bar_workspaces_right(const mora_bar_metrics_t* metrics, const UINT icons[MORA_WORKSPACE_COUNT]);
 mora_index_t mora_bar_hit_workspace(const mora_bar_metrics_t* metrics, const UINT icons[MORA_WORKSPACE_COUNT],
     int x, int y);
+
+void mora_bar_mark_pixels(UINT32* pixels, int size);

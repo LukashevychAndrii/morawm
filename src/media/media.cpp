@@ -21,8 +21,7 @@ using PlaybackStatus = GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
 std::thread g_thread;
 std::atomic<bool> g_stopping;
-/* Set by WinRT events (on pool threads); the worker then re-reads everything.
- * Doing the reads on one thread keeps blocking calls out of event callbacks. */
+/* WinRT events only wake the worker; all blocking reads stay on one thread. */
 HANDLE g_wake;
 HWND g_notify;
 UINT g_message;
@@ -33,8 +32,7 @@ mora_media_t g_media;
 std::atomic<int> g_command{ -1 };
 std::atomic<bool> g_sessions_changed;
 
-/* Players report a command's effect after it returns, and not always with an
- * event, so the worker re-reads this many times, this far apart, after one. */
+/* Re-read a few times after command; players report effects asynchronously. */
 constexpr int SETTLE_READS = 8;
 constexpr DWORD SETTLE_INTERVAL_MS = 125;
 
@@ -43,9 +41,7 @@ void copy(wchar_t (&out)[MORA_MEDIA_TEXT_CAPACITY], const winrt::hstring& text)
     wcsncpy_s(out, text.c_str(), _TRUNCATE);
 }
 
-/* Prefers the session Windows considers current, if it is playing, then any
- * other playing session, then the current one if paused. `chosen` is set to
- * the session described, so commands reach what the bar shows. */
+/* Prefer the current session, then any playing one, then current if paused. */
 mora_media_t read(const Manager& manager, Session& chosen)
 {
     mora_media_t media = {};
@@ -121,9 +117,7 @@ void run()
         Manager manager = Manager::RequestAsync().get();
         auto wake = [](auto&&...) { SetEvent(g_wake); };
 
-        /* Sessions come and go, so their subscriptions are rebuilt when the
-         * list changes; the revokers unsubscribe when replaced. Rebuilding on
-         * every wake would drop events raised while unsubscribed. */
+        /* Rebuild session subscriptions only when the session list changes. */
         std::vector<Session::MediaPropertiesChanged_revoker> properties;
         std::vector<Session::PlaybackInfoChanged_revoker> playback;
         g_sessions_changed = true;
@@ -143,7 +137,6 @@ void run()
                 try {
                     run_command(chosen, command);
                 } catch (const winrt::hresult_error&) {
-                    /* The player refused or went away; nothing to undo. */
                 }
 
                 settle = SETTLE_READS;
@@ -164,7 +157,6 @@ void run()
             try {
                 media = read(manager, chosen);
             } catch (const winrt::hresult_error&) {
-                /* A session closed mid-read; the next event reads again. */
             }
 
             bool changed;
@@ -187,7 +179,6 @@ void run()
             }
         }
     } catch (const winrt::hresult_error&) {
-        /* No media controls on this system; nothing is ever shown as playing. */
     }
 
     winrt::uninit_apartment();

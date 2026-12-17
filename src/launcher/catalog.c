@@ -16,8 +16,7 @@ static const wchar_t* const MORA_CLUTTER_WORDS[] = {
     L"documentation", L"docs", L"license", L"faq", L"website",
 };
 
-/* Targets with these extensions run something; any other file or folder is
- * opened as a document. */
+/* These extensions are programs; anything else is a document. */
 static const wchar_t* const MORA_PROGRAM_EXTENSIONS[] = {
     L".exe", L".msc", L".lnk", L".bat", L".cmd", L".com", L".cpl", L".ps1", L".appref-ms",
 };
@@ -57,7 +56,7 @@ static BOOL mora_launcher_targets_document(const wchar_t* target)
     const wchar_t* file = wcsrchr(target, L'\\');
 
     if (!file) {
-        return FALSE; /* An app ID, which always names a program. */
+        return FALSE;
     }
 
     const wchar_t* extension = wcsrchr(file, L'.');
@@ -76,7 +75,6 @@ BOOL mora_launcher_is_clutter(const wchar_t* name, const wchar_t* target)
     return mora_launcher_has_clutter_word(name) || (target && mora_launcher_targets_document(target));
 }
 
-/* Taskbar pins are plain shortcuts named after the app they open. */
 static void mora_launcher_load_pins(mora_launcher_pins_t* pins)
 {
     wchar_t* folder = NULL;
@@ -163,9 +161,7 @@ static BOOL mora_launcher_add_app(mora_launcher_catalog_t* catalog, const mora_l
         target = NULL;
     }
 
-    /* Skip unnamed entries and web links, which are not apps. Web links must
-     * be dropped before their icon is looked up: that loads Windows' internet
-     * shortcut handler, which writes to the protected Favorites folder. */
+    /* Drop web links before icon lookup: that loads Windows' internet shortcut handler. */
     BOOL keep = id && name && *name && !(target && mora_launcher_is_web_link(target));
     mora_launcher_app_t* apps = keep ? mora_array_reserve(catalog->apps, &catalog->capacity,
         catalog->count + 1, sizeof(*apps)) : NULL;
@@ -235,8 +231,10 @@ static int mora_launcher_compare_apps(const void* a, const void* b)
         return first->group - second->group;
     }
 
-    return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE | SORT_DIGITSASNUMBERS,
-        first->name, -1, second->name, -1, NULL, NULL, 0) - CSTR_EQUAL;
+    int order = CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE | SORT_DIGITSASNUMBERS,
+        first->name, -1, second->name, -1, NULL, NULL, 0);
+
+    return order == CSTR_LESS_THAN ? -1 : order == CSTR_GREATER_THAN ? 1 : 0;
 }
 
 HRESULT mora_launcher_load_catalog(mora_launcher_catalog_t* catalog)
@@ -259,7 +257,6 @@ HRESULT mora_launcher_load_catalog(mora_launcher_catalog_t* catalog)
         return result;
     }
 
-    /* Sorted once here, so searching only has to keep this order. */
     qsort(catalog->apps, catalog->count, sizeof(*catalog->apps), mora_launcher_compare_apps);
 
     return S_OK;

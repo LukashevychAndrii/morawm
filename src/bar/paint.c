@@ -18,7 +18,7 @@ static void mora_paint_bar(mora_bar_t* bar, HDC dc, RECT client)
     SetBkMode(dc, TRANSPARENT);
     mora_icons_prune();
 
-    mora_draw_mark(dc, metrics->inset, (metrics->height - metrics->mark) / 2, metrics->mark);
+    mora_draw_mark(dc, bar->mark, metrics->inset, (metrics->height - metrics->mark) / 2, metrics->mark);
     mora_draw_divider(bar, dc, metrics->inset + metrics->mark + metrics->spacing);
 
     HGDIOBJ old_font = SelectObject(dc, bar->label_font);
@@ -60,23 +60,33 @@ void mora_bar_on_paint(mora_bar_t* bar)
     RECT client;
 
     GetClientRect(bar->hwnd, &client);
-    HDC buffer = CreateCompatibleDC(dc);
-    HBITMAP bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
 
-    if (buffer && bitmap) {
-        HGDIOBJ old_bitmap = SelectObject(buffer, bitmap);
-
-        mora_paint_bar(bar, buffer, client);
-        BitBlt(dc, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
-        SelectObject(buffer, old_bitmap);
+    if (client.right != bar->buffer_width || client.bottom != bar->buffer_height || !bar->buffer_dc) {
+        if (bar->buffer_dc) {
+            DeleteDC(bar->buffer_dc);
+            bar->buffer_dc = NULL;
+        }
+        if (bar->buffer) {
+            DeleteObject(bar->buffer);
+            bar->buffer = NULL;
+        }
+        bar->buffer_width = client.right;
+        bar->buffer_height = client.bottom;
+        if (client.right > 0 && client.bottom > 0) {
+            bar->buffer_dc = CreateCompatibleDC(dc);
+            bar->buffer = CreateCompatibleBitmap(dc, client.right, client.bottom);
+            if (bar->buffer && bar->buffer_dc) {
+                SelectObject(bar->buffer_dc, bar->buffer);
+            } else {
+                if (bar->buffer_dc) { DeleteDC(bar->buffer_dc); bar->buffer_dc = NULL; }
+                if (bar->buffer) { DeleteObject(bar->buffer); bar->buffer = NULL; }
+            }
+        }
     }
 
-    if (bitmap) {
-        DeleteObject(bitmap);
-    }
-
-    if (buffer) {
-        DeleteDC(buffer);
+    if (bar->buffer_dc) {
+        mora_paint_bar(bar, bar->buffer_dc, client);
+        BitBlt(dc, 0, 0, client.right, client.bottom, bar->buffer_dc, 0, 0, SRCCOPY);
     }
 
     EndPaint(bar->hwnd, &ps);

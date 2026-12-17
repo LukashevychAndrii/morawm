@@ -81,59 +81,50 @@ static void mora_paint_badge(HWND hwnd, const mora_overlay_t* overlay)
 
 static LRESULT CALLBACK mora_pick_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    const mora_overlay_t* overlay = NULL;
-
-    for (size_t i = 0; i < g_overlay_count; ++i) {
-        if (g_overlays[i].hwnd == hwnd) {
-            overlay = &g_overlays[i];
-        }
+    if (msg == WM_NCCREATE) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)((const CREATESTRUCTW*)lParam)->lpCreateParams);
     }
+
+    const mora_overlay_t* overlay = (const mora_overlay_t*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
     switch (msg) {
     case WM_PAINT:
         mora_paint_badge(hwnd, overlay);
-
         return 0;
-
     case WM_ERASEBKGND:
         return 1;
-
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
-
     case WM_LBUTTONUP:
         if (overlay && overlay->target.hwnd) {
             (void)mora_manager_drop_on_window(overlay->target.hwnd);
             mora_bars_refresh();
         }
-
         return 0;
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-static HWND mora_create_overlay(HINSTANCE instance, RECT rect, BOOL click_through)
+static HWND mora_create_overlay(HINSTANCE instance, RECT rect, BOOL click_through, const mora_overlay_t* overlay)
 {
     DWORD style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-
     if (click_through) {
         style |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
     }
 
     HWND hwnd = CreateWindowExW(style, MORA_PICK_CLASS_NAME, L"MoraWM pick", WS_POPUP,
-        rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, NULL, NULL, instance, NULL);
+        rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+        NULL, NULL, instance, (void*)overlay);
 
     if (!hwnd) {
         return NULL;
     }
-
     if (click_through) {
         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
     }
 
     BOOL no_transitions = TRUE;
-
     (void)DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &no_transitions, sizeof(no_transitions));
 
     return hwnd;
@@ -143,11 +134,12 @@ static void mora_add_frame(HINSTANCE instance, HWND held)
 {
     RECT bounds;
 
-    if (!mora_visible_bounds(held, &bounds)) {
+    if (!mora_visible_bounds(held, &bounds) || g_overlay_count >= _countof(g_overlays)) {
         return;
     }
 
-    HWND hwnd = mora_create_overlay(instance, bounds, TRUE);
+    mora_overlay_t* overlay = &g_overlays[g_overlay_count];
+    HWND hwnd = mora_create_overlay(instance, bounds, TRUE, overlay);
 
     if (!hwnd) {
         return;
@@ -157,22 +149,18 @@ static void mora_add_frame(HINSTANCE instance, HWND held)
     LONG w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
     HRGN outer = CreateRectRgn(0, 0, w, h);
     HRGN inner = CreateRectRgn(width, width, w - width, h - width);
-
-    if (outer && inner && CombineRgn(outer, outer, inner, RGN_DIFF) != ERROR &&
-        SetWindowRgn(hwnd, outer, FALSE)) {
-        outer = NULL;
-    }
-
-    /* The window owns it now. */
-    if (outer) {
-        DeleteObject(outer);
-    }
+    BOOL owned = outer && inner && CombineRgn(outer, outer, inner, RGN_DIFF) != ERROR &&
+        SetWindowRgn(hwnd, outer, FALSE);
 
     if (inner) {
         DeleteObject(inner);
     }
+    if (!owned && outer) {
+        DeleteObject(outer);
+    }
 
-    g_overlays[g_overlay_count++] = (mora_overlay_t){ .hwnd = hwnd };
+    *overlay = (mora_overlay_t){ .hwnd = hwnd };
+    ++g_overlay_count;
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 }
 
@@ -180,24 +168,25 @@ static void mora_add_badge(HINSTANCE instance, HWND target, wchar_t key)
 {
     RECT bounds;
 
-    if (!mora_visible_bounds(target, &bounds)) {
+    if (!mora_visible_bounds(target, &bounds) || g_overlay_count >= _countof(g_overlays)) {
         return;
     }
 
     int size = mora_scale_for(bounds, MORA_PICK_BADGE);
     POINT center = mora_rect_center(bounds);
     RECT rect = { center.x - size / 2, center.y - size / 2, center.x - size / 2 + size, center.y - size / 2 + size };
-    HWND hwnd = mora_create_overlay(instance, rect, FALSE);
+    mora_overlay_t* overlay = &g_overlays[g_overlay_count];
+    HWND hwnd = mora_create_overlay(instance, rect, FALSE, overlay);
 
     if (!hwnd) {
         return;
     }
 
     DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
-
     (void)DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-    g_overlays[g_overlay_count++] = (mora_overlay_t){
-        .hwnd = hwnd, .target = { .hwnd = target, .key = key } };
+
+    *overlay = (mora_overlay_t){ .hwnd = hwnd, .target = { .hwnd = target, .key = key } };
+    ++g_overlay_count;
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 }
 

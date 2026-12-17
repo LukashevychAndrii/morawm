@@ -183,14 +183,10 @@ static void mora_log_rejection(HWND hwnd, mora_window_filter_result_t result)
     static mora_rejection_t recent[MORA_REJECTION_LOG_CAPACITY];
     static size_t next;
 
-    switch (result) {
-    case MORA_WINDOW_FILTER_ACCEPTED: case MORA_WINDOW_FILTER_UWP_PENDING:
-    case MORA_WINDOW_FILTER_NOT_VISIBLE: case MORA_WINDOW_FILTER_MINIMIZED:
-    case MORA_WINDOW_FILTER_NON_ROOT: case MORA_WINDOW_FILTER_CHILD:
+    if (result == MORA_WINDOW_FILTER_ACCEPTED || result == MORA_WINDOW_FILTER_UWP_PENDING ||
+        result == MORA_WINDOW_FILTER_NOT_VISIBLE || result == MORA_WINDOW_FILTER_MINIMIZED ||
+        result == MORA_WINDOW_FILTER_NON_ROOT || result == MORA_WINDOW_FILTER_CHILD) {
         return;
-
-    default:
-        break;
     }
 
     DWORD pid = 0;
@@ -226,6 +222,7 @@ static BOOL CALLBACK mora_log_rejection_proc(HWND hwnd, LPARAM data)
 
 static void mora_print_windows(void)
 {
+#ifdef DEBUG
     mora_debug_log(L"\n    Windows by Monitor:\n");
 
     for (mora_index_t m = 0; m < g_state.monitor_count; m++) {
@@ -244,6 +241,7 @@ static void mora_print_windows(void)
                 window->rect.left, window->rect.top, window->rect.right, window->rect.bottom);
         }
     }
+#endif
 }
 
 void mora_manager_detect_windows(void)

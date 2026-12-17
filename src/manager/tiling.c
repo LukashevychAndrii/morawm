@@ -2,6 +2,7 @@
 
 #include <dwmapi.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "common/array.h"
 #include "common/debug.h"
@@ -14,22 +15,31 @@
 #define MORA_PLACEMENT_TOLERANCE 2
 #define MORA_MAX_PLACEMENT_CORRECTIONS 2
 #define MORA_DWM_BORDER_BASE 64
-#define MORA_FLOAT_SIZE_NUMERATOR 2
-#define MORA_FLOAT_SIZE_DENOMINATOR 3
 
 static ULONGLONG g_layout_applied_at;
+static mora_tiling_layout_t g_workspace_layouts[MORA_WORKSPACE_COUNT];
 
-static void mora_push_tiled_window(mora_tiled_window_t window)
+static void mora_push_tiled_window(mora_tiling_layout_t* layout, mora_tiled_window_t window)
 {
-    mora_tiled_window_t* entries = mora_array_reserve(g_layout.entries, &g_layout.capacity,
-        g_layout.count + 1, sizeof(*entries));
+    mora_tiled_window_t* entries = mora_array_reserve(layout->entries, &layout->capacity,
+        layout->count + 1, sizeof(*entries));
 
     if (!entries) {
         mora_die_out_of_memory(L"Could not allocate tiling layout.");
     }
 
-    g_layout.entries = entries;
-    g_layout.entries[g_layout.count++] = window;
+    layout->entries = entries;
+    layout->entries[layout->count++] = window;
+}
+
+void mora_layout_dispose(void)
+{
+    for (size_t i = 0; i < _countof(g_workspace_layouts); ++i) {
+        free(g_workspace_layouts[i].entries);
+        g_workspace_layouts[i] = (mora_tiling_layout_t){ 0 };
+    }
+    free(g_layout.entries);
+    g_layout = (mora_tiling_layout_t){ 0 };
 }
 
 static BOOL mora_in_layout(const workspace_t* workspace, const tracked_window_t* window)
@@ -96,8 +106,6 @@ static RECT mora_get_invisible_border(HWND hwnd)
     return border;
 }
 
-/* Shrink `size` to `cap`, moving half the freed space in front of the window,
- * when the cap exists and is smaller. */
 static void mora_shrink_centered(int* size, int* position, LONG cap)
 {
     if (cap > 0 && cap < *size) {
@@ -123,7 +131,6 @@ static mora_tile_pos_t mora_position_for_tile(HWND hwnd, RECT tile, SIZE maximum
         --pos.x;
         pos.width += 2;
     }
-
     if (maximum.cy <= 0) {
         --pos.y;
         pos.height += 2;
@@ -132,21 +139,22 @@ static mora_tile_pos_t mora_position_for_tile(HWND hwnd, RECT tile, SIZE maximum
     if (pos.width <= 0) {
         pos.width = 1;
     }
-
     if (pos.height <= 0) {
         pos.height = 1;
     }
-
     return pos;
 }
 
-static void mora_calculate_workspace_layout(const mora_monitor_t* monitor, mora_index_t workspace_index)
+static void mora_build_workspace_layout(const mora_monitor_t* monitor, mora_index_t workspace_index)
 {
     workspace_t* workspace = &g_state.workspaces[workspace_index];
+    mora_tiling_layout_t* layout = &g_workspace_layouts[workspace_index];
     size_t tile_count = mora_count_layout_windows(workspace_index);
 
+    layout->count = 0;
     workspace->overflow_count = 0;
     workspace->oversized = FALSE;
+    workspace->layout_dirty = FALSE;
 
     if (tile_count == 0) {
         return;
@@ -189,7 +197,6 @@ static void mora_calculate_workspace_layout(const mora_monitor_t* monitor, mora_
         if (window->hwnd == workspace->focused_window) {
             preferred = tile_index;
         }
-
         ++tile_index;
     }
 
@@ -199,14 +206,15 @@ static void mora_calculate_workspace_layout(const mora_monitor_t* monitor, mora_
         items[preferred] = (mora_layout_item_t){ .selected = TRUE, .tile = area };
         selected = 1;
         workspace->oversized = TRUE;
-    } else {
+    }
+    else {
         for (size_t i = 0; i < tile_count; ++i) {
             if (mora_window(indices[i])->placement.failed) {
                 items[i].minimum = (SIZE){ INT32_MAX, INT32_MAX };
             }
         }
-
-        selected = mora_layout_select(workspace->layout, area, items, tile_count, preferred, &workspace->oversized);
+        selected = mora_layout_select(workspace->layout, area, items, tile_count, preferred,
+            &workspace->oversized);
     }
 
     workspace->overflow_count = tile_count - selected;
@@ -215,14 +223,10 @@ static void mora_calculate_workspace_layout(const mora_monitor_t* monitor, mora_
         tracked_window_t* window = mora_window(indices[i]);
 
         window->overflow = !items[i].selected;
-
         if (window->overflow) {
             continue;
         }
-
-        /* reported_maximum was refreshed by mora_window_constraints in the
-         * loop above, so it matches the tile decisions of this layout. */
-        mora_push_tiled_window((mora_tiled_window_t){
+        mora_push_tiled_window(layout, (mora_tiled_window_t){
             .hwnd = window->hwnd,
             .pos = mora_position_for_tile(window->hwnd, items[i].tile, window->placement.reported_maximum),
         });
@@ -232,17 +236,44 @@ static void mora_calculate_workspace_layout(const mora_monitor_t* monitor, mora_
     free(items);
 }
 
-void mora_manager_calculate_layout(void)
+static void mora_rebuild_active_layout(void)
 {
-    g_layout.count = 0;
+    size_t total = 0;
 
-    for (mora_index_t m = 0; m < g_state.monitor_count; m++) {
-        mora_calculate_workspace_layout(&g_monitors[m], g_state.active_workspace[m]);
+    for (mora_index_t m = 0; m < g_state.monitor_count; ++m) {
+        total += g_workspace_layouts[g_state.active_workspace[m]].count;
+    }
+
+    mora_tiled_window_t* entries = mora_array_reserve(g_layout.entries, &g_layout.capacity,
+        total, sizeof(*entries));
+
+    if (total && !entries) {
+        mora_die_out_of_memory(L"Could not allocate tiling layout.");
+    }
+    if (entries) {
+        g_layout.entries = entries;
+    }
+
+    g_layout.count = 0;
+    for (mora_index_t m = 0; m < g_state.monitor_count; ++m) {
+        const mora_tiling_layout_t* source = &g_workspace_layouts[g_state.active_workspace[m]];
+
+        if (source->count) {
+            memcpy(g_layout.entries + g_layout.count, source->entries, source->count * sizeof(*source->entries));
+            g_layout.count += source->count;
+        }
     }
 }
 
-/* A window without WS_SIZEBOX keeps its current size; center it in the
- * requested rect so the space it cannot fill splits evenly. */
+void mora_manager_calculate_layout(void)
+{
+    for (mora_index_t m = 0; m < g_state.monitor_count; ++m) {
+        mora_build_workspace_layout(&g_monitors[m], g_state.active_workspace[m]);
+    }
+    mora_rebuild_active_layout();
+}
+
+/* Fixed-size windows keep their size, centered in the requested rect. */
 static void mora_keep_size_if_not_resizable(HWND hwnd, RECT* rect)
 {
     RECT current;
@@ -315,23 +346,17 @@ static void mora_log_placement_failure(HWND hwnd, const wchar_t* reason)
     mora_log_window(hwnd, L"placement failed", L"%ls; shown alone from now on", reason);
 }
 
-static void mora_apply_layout(void)
+static void mora_apply_tiles(const mora_tiling_layout_t* layout)
 {
-    for (mora_index_t i = 0; i < g_state.windows.count; ++i) {
-        tracked_window_t* window = mora_window(i);
+    for (size_t i = 0; i < layout->count; ++i) {
+        const mora_tiled_window_t* tile = &layout->entries[i];
+        mora_index_t index = mora_manager_find_window(tile->hwnd);
 
-        window->placement.verify = FALSE;
-
-        if (window->tileable) {
-            mora_set_window_overflow(window, window->overflow);
+        if (index == MORA_INVALID_INDEX) {
+            continue;
         }
-    }
 
-    for (size_t i = 0; i < g_layout.count; i++) {
-        const mora_tiled_window_t* tile = &g_layout.entries[i];
-        tracked_window_t* window = mora_window(mora_manager_find_window(tile->hwnd));
-
-        mora_set_window_overflow(window, FALSE);
+        tracked_window_t* window = mora_window(index);
 
         if (window->placement.failed || window->fullscreen) {
             continue;
@@ -353,15 +378,47 @@ static void mora_apply_layout(void)
 
         window->placement.target = target;
         window->placement.verify = TRUE;
+        window->rect = target;
     }
+}
+
+BOOL mora_manager_activate_layout(mora_index_t workspace)
+{
+    if (!g_state.workspaces[workspace].layout_dirty) {
+        mora_rebuild_active_layout();
+        return FALSE;
+    }
+
+    mora_index_t monitor = g_state.workspaces[workspace].monitor_index;
+
+    mora_build_workspace_layout(&g_monitors[monitor], workspace);
+    mora_rebuild_active_layout();
+
+    for (mora_index_t i = 0; i < g_state.windows.count; ++i) {
+        tracked_window_t* window = mora_window(i);
+
+        if (window->workspace_index == workspace) {
+            window->placement.verify = FALSE;
+        }
+    }
+    mora_apply_tiles(&g_workspace_layouts[workspace]);
+    g_layout_applied_at = GetTickCount64();
+
+    return TRUE;
 }
 
 void mora_manager_tile(void)
 {
-    mora_sync_workspace_visibility();
+    mora_sync_workspace_visibility_ex(FALSE);
     mora_manager_calculate_layout();
-    mora_apply_layout();
+
+    for (mora_index_t i = 0; i < g_state.windows.count; ++i) {
+        mora_window(i)->placement.verify = FALSE;
+    }
+
+    mora_apply_tiles(&g_layout);
     g_layout_applied_at = GetTickCount64();
+    mora_sync_workspace_visibility_ex(FALSE);
 }
 
 BOOL mora_manager_layout_pending(void)
@@ -377,6 +434,7 @@ BOOL mora_manager_layout_pending(void)
 
 static void mora_remember_geometry(tracked_window_t* window, RECT actual)
 {
+    window->rect = actual;
     window->placement.geometry = actual;
     window->placement.geometry_dpi = GetDpiForWindow(window->hwnd);
 }
@@ -456,13 +514,7 @@ BOOL mora_manager_verify_layout(void)
         }
 
         window->placement.verify = FALSE;
-
-        if (window->overflow) {
-            mora_verify_overflow_parking(window);
-        }
-        else {
-            changed |= mora_verify_tile(window);
-        }
+        changed |= mora_verify_tile(window);
     }
 
     if (changed) {
@@ -481,21 +533,24 @@ BOOL mora_manager_window_geometry_changed(HWND hwnd)
     }
 
     tracked_window_t* window = mora_window(index);
+    workspace_t* workspace = &g_state.workspaces[window->workspace_index];
 
     if (window->placement.verify || window->floating || window->elevated || IsIconic(hwnd) ||
-        !mora_workspace_is_active(&g_state, window->workspace_index) ||
-        g_state.workspaces[window->workspace_index].manual) {
+        workspace->manual) {
         return FALSE;
     }
+
+    BOOL active = mora_workspace_is_active(&g_state, window->workspace_index);
 
     if (mora_is_fullscreen_window(hwnd) != window->fullscreen) {
         window->fullscreen = !window->fullscreen;
 
         if (GetWindowRect(hwnd, &window->placement.geometry)) {
+            window->rect = window->placement.geometry;
             window->placement.geometry_dpi = GetDpiForWindow(hwnd);
         }
-
-        return TRUE;
+        workspace->layout_dirty = TRUE;
+        return active;
     }
 
     if (window->fullscreen) {
@@ -504,8 +559,8 @@ BOOL mora_manager_window_geometry_changed(HWND hwnd)
 
     if (IsZoomed(hwnd) && !IsRectEmpty(&window->placement.target)) {
         window->floating = TRUE;
-
-        return TRUE;
+        workspace->layout_dirty = TRUE;
+        return active;
     }
 
     RECT actual;
@@ -524,8 +579,9 @@ BOOL mora_manager_window_geometry_changed(HWND hwnd)
 
     mora_remember_geometry(window, actual);
     mora_forget_placement_constraints(window);
+    workspace->layout_dirty = TRUE;
 
-    return TRUE;
+    return active;
 }
 
 static HWND mora_tile_at_drop(mora_index_t workspace, RECT actual, POINT center)
@@ -635,8 +691,7 @@ static RECT mora_floating_rect(tracked_window_t* window, const mora_monitor_t* m
 
     area.top += monitor->reserved_top;
     LONG area_width = area.right - area.left, area_height = area.bottom - area.top;
-    SIZE size = { area_width * MORA_FLOAT_SIZE_NUMERATOR / MORA_FLOAT_SIZE_DENOMINATOR,
-        area_height * MORA_FLOAT_SIZE_NUMERATOR / MORA_FLOAT_SIZE_DENOMINATOR };
+    SIZE size = { area_width * 2 / 3, area_height * 2 / 3 };
     RECT current;
 
     if ((GetWindowLongPtrW(window->hwnd, GWL_STYLE) & WS_SIZEBOX) == 0 && GetWindowRect(window->hwnd, &current)) {
@@ -646,7 +701,6 @@ static RECT mora_floating_rect(tracked_window_t* window, const mora_monitor_t* m
 
         size = (SIZE){ max(size.cx, constraints.minimum.cx), max(size.cy, constraints.minimum.cy) };
 
-        /* A capped window floats at its cap, not at the area's two thirds. */
         if (constraints.maximum.cx > 0) {
             size.cx = min(size.cx, constraints.maximum.cx);
         }
@@ -680,11 +734,11 @@ BOOL mora_manager_toggle_floating(HWND hwnd)
     }
 
     window->placement.verify = FALSE;
+    g_state.workspaces[window->workspace_index].layout_dirty = TRUE;
 
     if (window->floating) {
         window->floating = FALSE;
     } else {
-        mora_set_window_overflow(window, FALSE);
         window->overflow = FALSE;
         window->floating = TRUE;
         RECT rect = mora_floating_rect(window, &g_monitors[workspace->monitor_index]);

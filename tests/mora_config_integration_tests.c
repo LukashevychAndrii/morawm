@@ -36,7 +36,7 @@ static BOOL is_fixture_window(HWND hwnd)
         return FALSE;
     }
 
-    return GetAncestor(hwnd, GA_ROOT) == hwnd && IsWindowVisible(hwnd);
+    return GetAncestor(hwnd, GA_ROOT) == hwnd;
 }
 
 static BOOL CALLBACK find_fixture(HWND hwnd, LPARAM parameter)

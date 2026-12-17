@@ -1,12 +1,10 @@
 #include "internal.h"
 
 #include <stdarg.h>
+
 #include <wchar.h>
 
 #define MORA_BAR_STATUS_CAPACITY 160
-#define MORA_CHIP_SHRINK_DIVISOR 8
-#define MORA_KEYCAP_RADIUS_NUMERATOR 2
-#define MORA_KEYCAP_RADIUS_DENOMINATOR 3
 
 typedef struct {
     HWND hwnd;
@@ -37,7 +35,6 @@ static void mora_append_status(wchar_t* status, size_t capacity, const wchar_t* 
 
 static void mora_workspace_status(const workspace_t* workspace, wchar_t* status, size_t capacity)
 {
-    /* Untiled windows are a choice that persists, so always say how to undo it. */
     if (workspace->manual) {
         mora_append_status(status, capacity, L"tiling off  Alt+R to tile");
     }
@@ -133,7 +130,7 @@ static int mora_draw_keycap(const mora_bar_t* bar, HDC dc, const wchar_t* text, 
     int width = max(metrics->key, mora_text_width(dc, text) + metrics->key / 2);
     int top = (metrics->height - metrics->key) / 2;
     RECT box = { left, top, left + width, top + metrics->key };
-    int radius = metrics->radius * MORA_KEYCAP_RADIUS_NUMERATOR / MORA_KEYCAP_RADIUS_DENOMINATOR;
+    int radius = metrics->radius * 2 / 3;
 
     mora_fill_round_rect(dc, (RECT){ box.left, box.top + metrics->hairline, box.right, box.bottom + metrics->hairline },
         radius, THEME.key_edge);
@@ -183,7 +180,6 @@ void mora_paint_chips(mora_bar_t* bar, HDC dc, int left, int center, int right)
     const workspace_t* workspace = &state->workspaces[state->active_workspace[bar->monitor]];
 
     bar->chip_count = 0;
-
     mora_chip_t chips[MORA_BAR_MAX_CHIPS];
     UINT total;
     UINT count = mora_collect_chips(bar, dc, chips, &total);
@@ -216,13 +212,12 @@ void mora_paint_chips(mora_bar_t* bar, HDC dc, int left, int center, int right)
 
     int room = right - left;
 
-    /* Shorten every title alike until the chips fit, then drop them. */
     int limit = metrics->chip_text;
     BOOL titles = TRUE;
 
     while (mora_chips_width(metrics, chips, count, limit, titles) > room) {
         if (limit > metrics->chip_text_min) {
-            limit = max(metrics->chip_text_min, limit - max(1, limit / MORA_CHIP_SHRINK_DIVISOR));
+            limit = max(metrics->chip_text_min, limit - max(1, limit / 8));
         }
         else if (titles) {
             titles = FALSE;

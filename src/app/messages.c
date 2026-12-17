@@ -32,7 +32,7 @@ LRESULT mora_handle_bar_message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_CLOSE:
-        /* Sent by `taskkill` without /F: exit through the normal cleanup. */
+        /* taskkill without /F sends WM_CLOSE. */
         mora_log(L"quit: asked to close");
         PostQuitMessage(0);
 
@@ -61,7 +61,6 @@ LRESULT mora_handle_bar_message(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
 
     case WM_DPICHANGED:
-        /* Bars are resized with their monitor's new scale instead. */
         mora_request_monitor_refresh();
 
         return 0;

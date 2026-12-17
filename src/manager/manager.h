@@ -2,10 +2,7 @@
 
 #include "workspace/workspace.h"
 
-/* Native window-manager core: tracks windows per workspace, applies tiling,
- * workspace visibility and focus, and executes keyboard commands.
- * Single-threaded: call only from the thread running MoraWM's message loop.
- * All workspace and monitor IDs are zero-based. */
+/* Window-manager core; message-loop thread only. IDs are zero-based. */
 
 #define MORA_PENDING_RETRY_MS 10
 #define MORA_PENDING_MAX_ATTEMPTS 15
@@ -57,7 +54,6 @@ void mora_manager_set_work_area(mora_index_t monitor, RECT area);
 BOOL mora_manager_set_monitors(const mora_monitor_t* monitors, size_t count);
 const mora_tiling_layout_t* mora_manager_layout(void);
 mora_index_t mora_manager_find_window(HWND hwnd);
-POINT mora_manager_window_origin(HWND hwnd);
 
 void mora_manager_detect_windows(void);
 BOOL mora_manager_add_window(HWND hwnd);
@@ -94,7 +90,6 @@ BOOL mora_manager_focus_window(HWND hwnd);
 BOOL mora_manager_window_reachable(const tracked_window_t* window);
 
 #define MORA_PICK_CAPACITY 26
-/* Keys handed to the keyboard: one digit per workspace, then the letters, then NUL. */
 #define MORA_PICK_KEY_CAPACITY (MORA_PICK_CAPACITY + MORA_WORKSPACE_COUNT + 1)
 
 typedef struct {

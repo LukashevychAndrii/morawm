@@ -72,8 +72,7 @@ static BOOL mora_is_elevated(void)
 
 static BOOL mora_startup(HINSTANCE instance)
 {
-    /* Bars exist before the manager: it focuses them for empty workspaces and
-     * keeps the space they reserve free of tiles. */
+    /* Bars first: the manager needs their space and focus targets. */
     if (!mora_detect_monitors()) {
         return FALSE;
     }

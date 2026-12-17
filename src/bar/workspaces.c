@@ -17,13 +17,10 @@ int mora_paint_workspaces(mora_bar_t* bar, HDC dc, const mora_workspace_state_t*
     for (mora_index_t i = 0; i < MORA_WORKSPACE_COUNT; ++i) {
         const mora_icon_entry_t* icons[MORA_BAR_MAX_ICONS];
         UINT total = mora_bar_workspace_icons(state, i, metrics->slot_icon, icons, MORA_BAR_MAX_ICONS);
-        UINT shown = min(total, MORA_BAR_MAX_ICONS);
+        BOOL more = total > MORA_BAR_MAX_ICONS;
+        UINT shown = more ? MORA_BAR_MAX_ICONS - 1 : total;
 
-        if (total > MORA_BAR_MAX_ICONS) {
-            --shown;
-        }
-
-        bar->slot_icons[i] = shown + (total > shown);
+        bar->slot_icons[i] = shown + more;
 
         RECT cell = { left, 0, left + metrics->cell, metrics->height };
 
@@ -44,13 +41,13 @@ int mora_paint_workspaces(mora_bar_t* bar, HDC dc, const mora_workspace_state_t*
             icon_left += metrics->slot_icon + metrics->icon_gap;
         }
 
-        if (total > shown) {
-            wchar_t more[MORA_BAR_MORE_CAPACITY];
+        if (more) {
+            wchar_t label_more[MORA_BAR_MORE_CAPACITY];
 
-            swprintf(more, _countof(more), L"+%u", total - shown);
+            swprintf(label_more, _countof(label_more), L"+%u", total - shown);
             RECT rect = { icon_left, 0, icon_left + metrics->slot_icon + metrics->icon_gap, metrics->height };
 
-            mora_draw_text(dc, more, rect, *COLORS[slot], DT_LEFT | DT_NOCLIP);
+            mora_draw_text(dc, label_more, rect, *COLORS[slot], DT_LEFT | DT_NOCLIP);
         }
     }
 

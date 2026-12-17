@@ -12,7 +12,6 @@ static const mora_key_binding_t bindings[] = {
     KEY(0, 'H', MORA_KEY_FOCUS, -1),
     KEY(0, 'L', MORA_KEY_FOCUS, 1),
     KEY(0, 'M', MORA_KEY_PICK, 0),
-    /* The key left of 1: one key to flip between two monitors. */
     KEY(0, VK_OEM_3, MORA_KEY_MONITOR, 1),
     KEY(0, 'S', MORA_KEY_SWAP_MONITOR, 1),
     KEY(0, 'T', MORA_KEY_LAYOUT, 0),
@@ -40,7 +39,6 @@ BOOL mora_keyboard_register(HWND receiver, size_t* failed_id, DWORD* error)
                 *error = GetLastError();
             }
 
-            /* Roll back only bindings registered by this attempt. */
             for (size_t id = i; id > 0; --id) {
                 UnregisterHotKey(receiver, (int)id);
             }
@@ -59,8 +57,6 @@ void mora_keyboard_unregister(HWND receiver)
     }
 }
 
-/* Pick key k registers as MORA_PICK_ID_BASE + k, and with Alt 0x80 above.
- * Keys are ASCII, so the two ranges never meet. */
 #define MORA_PICK_ALT 0x80
 
 static BOOL mora_is_pick_key(wchar_t key)
@@ -84,10 +80,16 @@ void mora_keyboard_register_pick(HWND receiver, const wchar_t* keys)
 
 void mora_keyboard_unregister_pick(HWND receiver)
 {
-    for (int id = 0; id < 2 * MORA_PICK_ALT; ++id) {
-        if (mora_is_pick_key((wchar_t)(id % MORA_PICK_ALT))) {
-            UnregisterHotKey(receiver, MORA_PICK_ID_BASE + id);
-        }
+    UnregisterHotKey(receiver, MORA_PICK_ID_BASE + MORA_PICK_ESCAPE);
+
+    for (wchar_t key = L'A'; key <= L'Z'; ++key) {
+        UnregisterHotKey(receiver, MORA_PICK_ID_BASE + key);
+        UnregisterHotKey(receiver, MORA_PICK_ID_BASE + MORA_PICK_ALT + key);
+    }
+
+    for (wchar_t key = L'1'; key <= L'9'; ++key) {
+        UnregisterHotKey(receiver, MORA_PICK_ID_BASE + key);
+        UnregisterHotKey(receiver, MORA_PICK_ID_BASE + MORA_PICK_ALT + key);
     }
 }
 

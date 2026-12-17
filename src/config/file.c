@@ -72,7 +72,6 @@ static char* mora_read_bytes(const wchar_t* path, DWORD* size)
 
 static wchar_t* mora_decode(const char* bytes, DWORD size)
 {
-    /* UTF-16LE when it has the byte order mark. */
     if (size >= 2 && (unsigned char)bytes[0] == 0xFF && (unsigned char)bytes[1] == 0xFE) {
         size_t characters = (size - 2) / 2;
         wchar_t* text = malloc((characters + 1) * sizeof(wchar_t));
@@ -96,7 +95,6 @@ static wchar_t* mora_decode(const char* bytes, DWORD size)
         length -= 3;
     }
 
-    /* UTF-8 first, Windows' own code page when the bytes are not valid UTF-8. */
     UINT code_page = CP_UTF8;
     DWORD flags = MB_ERR_INVALID_CHARS;
     int wide = MultiByteToWideChar(code_page, flags, utf8, (int)length, NULL, 0);

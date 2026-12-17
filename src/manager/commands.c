@@ -11,8 +11,8 @@ BOOL mora_manager_activate_workspace(mora_index_t monitor, mora_index_t workspac
     mora_remember_homes();
     mora_reset_focus_guard();
     mora_workspace_remember_focus(&g_state, GetForegroundWindow());
-    mora_sync_workspace_visibility();
-    mora_manager_tile();
+    mora_manager_activate_layout(workspace);
+    mora_sync_workspace_visibility_ex(FALSE);
     mora_focus_workspace(workspace);
 
     return TRUE;
@@ -47,22 +47,19 @@ BOOL mora_manager_move_window_to_workspace(HWND hwnd, mora_index_t workspace)
         return FALSE;
     }
 
-    /* Arriving last would leave it out of view on a full main layout. */
     (void)mora_workspace_move_to_front(&g_state, hwnd);
 
     if (g_state.workspaces[workspace].monitor_index != monitor) {
         mora_remember_home(workspace);
     }
 
-    /* Its position belonged to the source workspace's arrangement. Moving
-     * changed its index. */
     if (source != workspace) {
         mora_window(mora_manager_find_window(hwnd))->floating = FALSE;
     }
 
     mora_sync_workspace_visibility();
     mora_manager_tile();
-    /* Keep focus on the visible source workspace instead of an arbitrary window. */
+    /* Keep focus on the visible source workspace. */
     if (was_foreground && source != workspace && mora_workspace_is_active(&g_state, source)) {
         mora_focus_workspace(source);
     }
@@ -73,6 +70,7 @@ BOOL mora_manager_move_window_to_workspace(HWND hwnd, mora_index_t workspace)
 void mora_reset_arrangement(mora_index_t workspace)
 {
     g_state.workspaces[workspace].manual = FALSE;
+    g_state.workspaces[workspace].layout_dirty = TRUE;
 
     for (mora_index_t i = 0; i < g_state.windows.count; ++i) {
         tracked_window_t* window = mora_window(i);
@@ -82,7 +80,6 @@ void mora_reset_arrangement(mora_index_t workspace)
         }
 
         window->floating = FALSE;
-        /* A fresh start: apps that rejected placement get another chance. */
         mora_forget_placement_constraints(window);
     }
 }
@@ -110,7 +107,7 @@ BOOL mora_manager_toggle_manual(mora_index_t workspace)
     }
 
     g_state.workspaces[workspace].manual = TRUE;
-    /* Brings stacked windows back where they were parked from. */
+    g_state.workspaces[workspace].layout_dirty = TRUE;
     mora_manager_tile();
 
     return TRUE;

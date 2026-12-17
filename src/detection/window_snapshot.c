@@ -60,8 +60,7 @@ static BOOL mora_is_window_on_current_desktop(HWND hwnd)
         return TRUE;
     }
 
-    /* Explorer assigns a shown window to a desktop asynchronously (tens of ms).
-     * Until then its desktop ID is GUID_NULL and the query above reports FALSE. */
+    /* Explorer may not have assigned the desktop yet (GUID_NULL). */
     GUID desktop;
 
     if (FAILED(IVirtualDesktopManager_GetWindowDesktopId(manager, hwnd, &desktop)) ||
@@ -69,7 +68,6 @@ static BOOL mora_is_window_on_current_desktop(HWND hwnd)
         return TRUE;
     }
 
-    /* The ID may have been assigned between the two calls, so ask again. */
     if (FAILED(IVirtualDesktopManager_IsWindowOnCurrentVirtualDesktop(manager, hwnd, &on_desktop))) {
         return TRUE;
     }

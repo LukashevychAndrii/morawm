@@ -6,17 +6,17 @@
 #include <wchar.h>
 #include <windowsx.h>
 
+#include "bar/bar.h"
 #include "canvas.h"
 #include "catalog.h"
 #include "common/array.h"
 #include "common/dpi.h"
 #include "log/log.h"
 
-/* Common Controls version 6 gives the edit control Ctrl+A and IME support. */
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' " \
     "version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-/* Sizes are in 96-DPI pixels. */
+/* 96-DPI pixels. */
 #define MORA_LAUNCHER_WIDTH 720
 #define MORA_LAUNCHER_SEARCH 58
 #define MORA_LAUNCHER_SECTION 32
@@ -25,6 +25,7 @@
 #define MORA_LAUNCHER_FOOTER 42
 #define MORA_LAUNCHER_INSET 8
 #define MORA_LAUNCHER_ICON 22
+#define MORA_LAUNCHER_MARK 32
 #define MORA_LAUNCHER_RADIUS 8
 #define MORA_LAUNCHER_CORNER 12
 
@@ -42,7 +43,6 @@
 
 static const wchar_t MORA_LAUNCHER_CLASS[] = L"MoraWM.Launcher";
 
-/* The popup is a layered window: the dark panel is slightly see-through. */
 static const COLORREF MORA_TINT = RGB(10, 10, 12);
 static const BYTE MORA_TINT_ALPHA = 0xe4;
 static const COLORREF MORA_WHITE = RGB(255, 255, 255);
@@ -51,7 +51,7 @@ static const COLORREF MORA_MUTED = RGB(150, 150, 156);
 static const COLORREF MORA_FAINT = RGB(110, 110, 116);
 static const COLORREF MORA_ERROR = RGB(245, 125, 125);
 
-/* Match strength; lower ranks sort first. */
+/* Lower ranks sort first. */
 enum {
     MORA_RANK_EXACT,
     MORA_RANK_PREFIX,
@@ -75,7 +75,8 @@ typedef struct {
 static struct {
     HWND popup, search, previous, hotkey_receiver;
     HFONT search_font, row_font, small_font, glyph_font;
-    HICON mark;
+    UINT32* mark_pixels;
+    int mark_size;
     UINT dpi;
     mora_canvas_t canvas;
 
@@ -84,27 +85,23 @@ static struct {
     ULONGLONG loaded_at;
     BOOL loaded, load_failed;
 
-    /* Visible results, best first. Each points into the catalog. */
     const mora_launcher_app_t** hits;
     size_t hit_count, hit_capacity, top;
-    int selected; /* -1 when nothing is selected. */
+    int selected;
     mora_launcher_match_t* matches;
     size_t match_capacity;
 
     HIMAGELIST icons[2];
-    /* Rendered app icons by system image list index, at icon_size pixels. */
     UINT32** icon_pixels;
     size_t icon_count;
     int icon_size;
-    size_t warm_next; /* The next catalog app whose icon is prepared ahead of time. */
-    UINT backdrop_dpi; /* The DPI the canvas' saved backdrop was drawn at. */
-    RECT dirty; /* Client area waiting to be redrawn. */
+    size_t warm_next;
+    UINT backdrop_dpi;
+    RECT dirty;
     BOOL redraw_posted;
     POINT mouse;
     BOOL caret_visible, launch_failed, launching, composing, com_initialized;
 } g = { .selected = -1 };
-
-/* ---- Scale and layout --------------------------------------------------- */
 
 static int mora_launcher_scale(int value)
 {
@@ -143,8 +140,7 @@ static size_t mora_launcher_visible_rows(void)
 
 static void mora_launcher_redraw(void);
 
-/* A layered window gets WM_PAINT only after input messages, so a moving
- * mouse starves it. A posted message is handled before the next mouse move. */
+/* Layered WM_PAINT is starved by mouse input; posting a redraw runs first. */
 static void mora_launcher_invalidate(const RECT* rect)
 {
     RECT client = { 0 };
@@ -162,7 +158,6 @@ static void mora_launcher_invalidate(const RECT* rect)
     }
 }
 
-/* The slot showing hit index, or an empty rect when it is scrolled out of view. */
 static RECT mora_launcher_row_rect(int index)
 {
     mora_launcher_layout_t layout = mora_launcher_layout();
@@ -229,16 +224,41 @@ static void mora_launcher_set_scale(UINT dpi)
     g.small_font = mora_launcher_font(text_face, 12, FW_NORMAL);
     g.glyph_font = mora_launcher_font(symbol_face, 16, FW_NORMAL);
 
+    int mark = mora_launcher_scale(MORA_LAUNCHER_MARK);
+
+    free(g.mark_pixels);
+    g.mark_pixels = mark > 0 ? malloc((size_t)mark * mark * sizeof(*g.mark_pixels)) : NULL;
+    g.mark_size = 0;
+    if (g.mark_pixels) {
+        mora_bar_mark_pixels(g.mark_pixels, mark);
+        g.mark_size = mark;
+    }
+
     for (size_t i = 0; i < _countof(old); ++i) {
         DeleteObject(old[i]);
     }
 }
 
-/* ---- Search ------------------------------------------------------------ */
-
 static BOOL mora_launcher_is_separator(wchar_t c)
 {
     return c == L' ' || c == L'-' || c == L'_' || c == L'.' || c == L'(';
+}
+
+static BOOL mora_launcher_initials_match(const wchar_t* name, const wchar_t* query)
+{
+    for (; *query; ++query) {
+        if (*query == L' ' || *query == L'\t') {
+            continue;
+        }
+        while (*name && CompareStringOrdinal(name, 1, query, 1, TRUE) != CSTR_EQUAL) {
+            ++name;
+        }
+        if (!*name) {
+            return FALSE;
+        }
+        ++name;
+    }
+    return TRUE;
 }
 
 static int mora_launcher_rank(const wchar_t* name, const wchar_t* query)
@@ -257,20 +277,7 @@ static int mora_launcher_rank(const wchar_t* name, const wchar_t* query)
         return mora_launcher_is_separator(name[offset - 1]) ? MORA_RANK_WORD : MORA_RANK_SUBSTRING;
     }
 
-    /* Initials and abbreviations match as an ordered subsequence. */
-    for (; *query; ++query) {
-        if (*query == L' ' || *query == L'\t') {
-            continue;
-        }
-        while (*name && CompareStringOrdinal(name, 1, query, 1, TRUE) != CSTR_EQUAL) {
-            ++name;
-        }
-        if (!*name++) {
-            return MORA_RANK_NONE;
-        }
-    }
-
-    return MORA_RANK_INITIALS;
+    return mora_launcher_initials_match(name, query) ? MORA_RANK_INITIALS : MORA_RANK_NONE;
 }
 
 static const wchar_t* mora_launcher_read_query(wchar_t* query, int capacity)
@@ -308,7 +315,6 @@ static void mora_launcher_select(int index)
     if (failed || g.top != previous_top) {
         mora_launcher_invalidate(NULL);
     } else if (g.selected != previous) {
-        /* Hovering only repaints the two rows that changed. */
         RECT old_row = mora_launcher_row_rect(previous);
         RECT new_row = mora_launcher_row_rect(g.selected);
 
@@ -347,7 +353,6 @@ static void mora_launcher_filter(PCIDLIST_ABSOLUTE keep_selection)
             }
         }
 
-        /* Grouping by rank keeps the catalog's order: pins first, then by name. */
         for (int rank = 0; rank < MORA_RANK_COUNT; ++rank) {
             for (size_t i = 0; i < matched; ++i) {
                 if (g.matches[i].rank != rank) {
@@ -369,8 +374,6 @@ static const mora_launcher_app_t* mora_launcher_selected_app(void)
 {
     return g.selected >= 0 && (size_t)g.selected < g.hit_count ? g.hits[g.selected] : NULL;
 }
-
-/* ---- Catalog loading ---------------------------------------------------- */
 
 static unsigned __stdcall mora_launcher_worker(void* popup)
 {
@@ -427,8 +430,6 @@ static void mora_launcher_loaded(HRESULT result)
     g.warm_next = 0;
     PostMessageW(g.popup, WM_MORA_LAUNCHER_WARM, 0, 0);
 }
-
-/* ---- Showing, hiding and launching -------------------------------------- */
 
 static void mora_launcher_close(BOOL restore_focus)
 {
@@ -502,7 +503,6 @@ void mora_launcher_toggle(void)
     g.launch_failed = FALSE;
     mora_launcher_set_scale(mora_dpi_of_monitor(monitor));
 
-    /* The catalog is loaded at startup; reload it now and then so new installs show up. */
     if (!g.loaded || GetTickCount64() - g.loaded_at > MORA_LAUNCHER_STALE_MS) {
         mora_launcher_refresh();
     }
@@ -516,7 +516,7 @@ void mora_launcher_toggle(void)
         area.top + (area.bottom - area.top - height) / 4, width, height, SWP_NOACTIVATE);
 
     if (GetWindowTextLengthW(g.search)) {
-        SetWindowTextW(g.search, L""); /* Refilters through EN_CHANGE. */
+        SetWindowTextW(g.search, L"");
     } else {
         mora_launcher_filter(NULL);
     }
@@ -541,7 +541,6 @@ static void mora_launcher_open_selection(void)
         return;
     }
 
-    /* Shell execution can pump messages while a fresh catalog replaces the old one. */
     PIDLIST_ABSOLUTE id = ILCloneFull(app->id);
     SHELLEXECUTEINFOW info = {
         .cbSize = sizeof(info),
@@ -598,9 +597,6 @@ static int mora_launcher_row_at(POINT point)
     return index < g.hit_count ? (int)index : -1;
 }
 
-/* ---- Search box input --------------------------------------------------- */
-
-/* Ctrl+Backspace: the edit control would type a DEL box instead. */
 static void mora_launcher_delete_word(HWND edit)
 {
     DWORD start = 0, end = 0;
@@ -656,7 +652,6 @@ static LRESULT CALLBACK mora_launcher_input(HWND hwnd, UINT msg, WPARAM wParam, 
         }
         break;
     case WM_CHAR:
-        /* TranslateMessage also queues characters for the keys handled above. */
         if (!g.composing && (wParam == VK_RETURN || wParam == VK_ESCAPE || wParam == 0x7f)) {
             return 0;
         }
@@ -665,15 +660,12 @@ static LRESULT CALLBACK mora_launcher_input(HWND hwnd, UINT msg, WPARAM wParam, 
 
     LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
 
-    /* The search box is drawn by the popup, so redraw after anything that may move the caret. */
     if (msg == WM_KEYDOWN || msg == WM_CHAR || msg == EM_SETSEL || msg == EM_REPLACESEL) {
         mora_launcher_restart_caret();
     }
 
     return result;
 }
-
-/* ---- Drawing ------------------------------------------------------------ */
 
 static HIMAGELIST mora_launcher_icon_list(int size)
 {
@@ -682,7 +674,6 @@ static HIMAGELIST mora_launcher_icon_list(int size)
     static const int kinds[] = { SHIL_LARGE, SHIL_EXTRALARGE };
     HIMAGELIST best = NULL;
 
-    /* Use the smallest system list at least as big as the icon, else the biggest. */
     for (int i = 0; i < 2; ++i) {
         int width = 0, height = 0;
 
@@ -710,7 +701,6 @@ static void mora_launcher_free_icons(void)
     g.icon_count = 0;
 }
 
-/* Icons are rendered once per size and reused: extracting one is slow. */
 static const UINT32* mora_launcher_icon_pixels(int index, int size)
 {
     if (index < 0) {
@@ -749,7 +739,6 @@ static void mora_launcher_draw_app_icon(int index, int left, int top, int size)
     mora_canvas_blit(&g.canvas, mora_launcher_icon_pixels(index, size), left, top, size);
 }
 
-/* Prepares catalog icons a few at a time while idle, so scrolling never waits for one. */
 static void mora_launcher_warm_icons(void)
 {
     int size = mora_launcher_scale(MORA_LAUNCHER_ICON);
@@ -765,7 +754,9 @@ static void mora_launcher_warm_icons(void)
     while (g.warm_next < g.catalog.count) {
         mora_launcher_icon_pixels(g.catalog.apps[g.warm_next++].icon, size);
         QueryPerformanceCounter(&now);
-        if ((now.QuadPart - start.QuadPart) * 1000 >= MORA_LAUNCHER_WARM_BUDGET_MS * frequency.QuadPart) {
+        double elapsed = (double)(now.QuadPart - start.QuadPart) * 1000.0 / (double)frequency.QuadPart;
+
+        if (elapsed >= MORA_LAUNCHER_WARM_BUDGET_MS) {
             break;
         }
     }
@@ -800,7 +791,6 @@ static void mora_launcher_paint_search(RECT area)
     start = min(start, (DWORD)length);
     end = min(end, (DWORD)length);
 
-    /* Scroll long queries so the caret stays in view. */
     int caret = mora_canvas_text_width(&g.canvas, g.search_font, text, (int)end);
     int shift = max(0, caret - (field.right - field.left) + mora_launcher_scale(2));
     int left = field.left - shift;
@@ -862,7 +852,6 @@ static BOOL mora_launcher_touches(const RECT* dirty, RECT area)
     return IntersectRect(&overlap, dirty, &area);
 }
 
-/* Draws the list parts that touch dirty, or all of them when dirty is NULL. */
 static void mora_launcher_paint_list(const mora_launcher_layout_t* layout, const RECT* dirty)
 {
     RECT section = layout->section;
@@ -898,7 +887,6 @@ static void mora_launcher_paint_list(const mora_launcher_layout_t* layout, const
     }
 }
 
-/* Draws "label [key]" ending at right; returns where the next item should end. */
 static int mora_launcher_paint_hint(RECT footer, int right, const wchar_t* label, const wchar_t* key)
 {
     int pad = mora_launcher_scale(6);
@@ -919,7 +907,7 @@ static int mora_launcher_paint_hint(RECT footer, int right, const wchar_t* label
 static void mora_launcher_paint_footer(RECT footer)
 {
     int pad = mora_launcher_scale(14);
-    int mark = mora_launcher_scale(16);
+    int mark = mora_launcher_scale(MORA_LAUNCHER_MARK);
     wchar_t summary[48];
 
     int right = mora_launcher_paint_hint(footer, footer.right - pad, L"Close", L"Esc");
@@ -940,17 +928,15 @@ static void mora_launcher_paint_footer(RECT footer)
         max(pad, right - pad), footer.bottom }, DT_END_ELLIPSIS, g.launch_failed ? MORA_ERROR : MORA_MUTED);
 }
 
-/* The parts that never change while the popup is open, drawn once per size and DPI. */
 static void mora_launcher_paint_backdrop(RECT client, const mora_launcher_layout_t* layout)
 {
     int radius = mora_launcher_scale(MORA_LAUNCHER_CORNER);
     int pad = mora_launcher_scale(20);
     int footer_pad = mora_launcher_scale(14);
-    int mark = mora_launcher_scale(16);
+    int mark = mora_launcher_scale(MORA_LAUNCHER_MARK);
     RECT search = layout->search;
     RECT footer = layout->footer;
 
-    /* Outside the rounded panel stays fully transparent. */
     mora_canvas_clear(&g.canvas, MORA_TINT, 0);
     mora_canvas_fill(&g.canvas, client, radius, MORA_TINT, MORA_TINT_ALPHA);
     mora_canvas_outline(&g.canvas, client, radius, MORA_WHITE, 0x22);
@@ -958,10 +944,11 @@ static void mora_launcher_paint_backdrop(RECT client, const mora_launcher_layout
         0, MORA_MUTED);
     mora_canvas_fill(&g.canvas, (RECT){ 0, search.bottom - 1, search.right, search.bottom }, 0, MORA_WHITE, 0x18);
     mora_canvas_fill(&g.canvas, (RECT){ 0, footer.top, footer.right, footer.top + 1 }, 0, MORA_WHITE, 0x18);
-    mora_canvas_icon(&g.canvas, g.mark, footer_pad, footer.top + (footer.bottom - footer.top - mark) / 2, mark);
+    if (g.mark_pixels && g.mark_size == mark) {
+        mora_canvas_blit(&g.canvas, g.mark_pixels, footer_pad, footer.top + (footer.bottom - footer.top - mark) / 2, mark);
+    }
 }
 
-/* Redraws whatever mora_launcher_invalidate collected. */
 static void mora_launcher_redraw(void)
 {
     RECT client;
@@ -986,7 +973,6 @@ static void mora_launcher_redraw(void)
             mora_canvas_restore(&g.canvas, client);
         }
 
-        /* Small updates (hover, caret) only redraw and send the parts they touch. */
         if (full) {
             mora_launcher_paint_search(layout.search);
             mora_launcher_paint_list(&layout, NULL);
@@ -1004,7 +990,6 @@ static void mora_launcher_redraw(void)
     }
 }
 
-/* Keeps clicks on the transparent corners out of the popup. */
 static void mora_launcher_shape(HWND hwnd)
 {
     RECT client;
@@ -1018,11 +1003,8 @@ static void mora_launcher_shape(HWND hwnd)
     }
 }
 
-/* ---- Window ------------------------------------------------------------- */
-
 static BOOL mora_launcher_create_search(HWND hwnd, HINSTANCE instance)
 {
-    /* A zero-size edit control holds the query, caret and IME state; the popup draws it. */
     g.search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
         0, 0, 0, 0, hwnd, NULL, instance, NULL);
 
@@ -1058,7 +1040,6 @@ static LRESULT CALLBACK mora_launcher_window(HWND hwnd, UINT msg, WPARAM wParam,
         POINT point = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) }, screen = point;
         int row = mora_launcher_row_at(point);
 
-        /* Only real movement selects, not the list scrolling under a still pointer. */
         ClientToScreen(hwnd, &screen);
         if ((screen.x != g.mouse.x || screen.y != g.mouse.y) && row >= 0 && row != g.selected) {
             mora_launcher_select(row);
@@ -1100,6 +1081,7 @@ static LRESULT CALLBACK mora_launcher_window(HWND hwnd, UINT msg, WPARAM wParam,
         mora_launcher_set_scale(LOWORD(wParam));
         SetWindowPos(hwnd, NULL, rect->left, rect->top, rect->right - rect->left,
             rect->bottom - rect->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        mora_launcher_invalidate(NULL);
         return 0;
     }
     case WM_DISPLAYCHANGE:
@@ -1158,10 +1140,8 @@ void mora_launcher_init(HINSTANCE instance, HWND hotkey_receiver)
 
     mora_launcher_set_scale(GetDpiForSystem());
     g.com_initialized = SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
-    g.mark = LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, 64, 64, 0);
     mora_launcher_register_hotkey(hotkey_receiver);
 
-    /* Load apps once the message loop runs, so the first open is instant. */
     PostMessageW(g.popup, WM_MORA_LAUNCHER_REFRESH, 0, 0);
 }
 
@@ -1179,14 +1159,11 @@ void mora_launcher_dispose(void)
     for (size_t i = 0; i < _countof(fonts); ++i) {
         DeleteObject(fonts[i]);
     }
-    if (g.mark) {
-        DestroyIcon(g.mark);
-    }
+    free(g.mark_pixels);
     mora_canvas_free(&g.canvas);
     mora_launcher_free_icons();
 
-    /* Shell extensions can stall. The process is exiting, so leave an
-     * unfinished worker's private catalog alone. */
+    /* Shell extensions can stall; leave an unfinished worker's private catalog alone. */
     if (!g.worker || WaitForSingleObject(g.worker, MORA_LAUNCHER_SHUTDOWN_WAIT_MS) == WAIT_OBJECT_0) {
         mora_launcher_free_catalog(&g.pending);
     }

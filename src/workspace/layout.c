@@ -28,7 +28,6 @@ BOOL mora_workspace_tile_rect(mora_layout_config_t layout, RECT area, size_t ind
         return FALSE;
     }
 
-    /* 64-bit arithmetic keeps extreme RECT coordinates from overflowing. */
     int64_t left = area.left;
     int64_t top = area.top;
     int64_t right = area.right;
@@ -87,7 +86,6 @@ BOOL mora_workspace_tile_rect(mora_layout_config_t layout, RECT area, size_t ind
     return TRUE;
 }
 
-/* In a pair, give the neighbour space that a capped window cannot use. */
 static void fit_pair(mora_layout_kind_t kind, mora_layout_item_t* first, mora_layout_item_t* second)
 {
     BOOL rows = kind == MORA_LAYOUT_ROWS;
@@ -153,13 +151,7 @@ size_t mora_layout_select(mora_layout_config_t layout, RECT area,
     items[preferred].selected = TRUE;
 
     if (!selected_fit(layout, area, items, count, 1)) {
-        RECT tile;
-
-        /* A window that cannot fit must never leave the workspace without an
-         * accessible window. */
-        if (!mora_workspace_tile_rect(layout, area, 0, 1, &tile)) {
-            tile = area;
-        }
+        RECT tile = area;
 
         tile.right = tile.left + max(1, max(tile.right - tile.left, items[preferred].minimum.cx));
         tile.bottom = tile.top + max(1, max(tile.bottom - tile.top, items[preferred].minimum.cy));

@@ -2,10 +2,7 @@
 
 #include <Windows.h>
 
-/* Always-on log for bug reports from release builds, in
- * %LOCALAPPDATA%\MoraWM\morawm.log. Every line is written through at once, so a
- * crash loses nothing. Logging while the log is closed does nothing, so any
- * module can log freely; only the entry point opens it. */
+/* Always-on log in %LOCALAPPDATA%\MoraWM\morawm.log; writes flush per line. */
 
 #define MORA_LOG_LIMIT (1024 * 1024)
 

@@ -24,18 +24,12 @@ extern mora_monitor_t g_monitors[MORA_WORKSPACE_COUNT];
 extern mora_workspace_state_t g_state;
 extern mora_tiling_layout_t g_layout;
 
-/* Out-of-memory in the window manager is unrecoverable. */
 __declspec(noreturn) void mora_die_out_of_memory(const wchar_t* what);
 tracked_window_t* mora_window(mora_index_t index);
 
-extern const wchar_t MORA_PROP_PARKED_FROM[];
 extern const wchar_t MORA_PROP_HIDDEN[];
 
-HANDLE mora_encode_prop(LONG value);
-LONG mora_decode_prop(HANDLE prop);
-/* Remove the parked/hidden props and restore the window; returns the hidden
- * prop so a caller refused by the window can record it again. */
-HANDLE mora_undo_placement_props(HWND hwnd);
+void mora_undo_placement_props(HWND hwnd);
 void mora_style_window(HWND hwnd);
 void mora_release_window(HWND hwnd);
 
@@ -50,12 +44,11 @@ void mora_log_window(HWND hwnd, const wchar_t* action,
 mora_index_t mora_monitor_at_point(POINT point);
 mora_index_t mora_monitor_index(HMONITOR monitor);
 
-void mora_move_window_left_edge(HWND hwnd, LONG left);
-void mora_sync_workspace_visibility(void);
-void mora_set_window_overflow(tracked_window_t* window, BOOL overflow);
-void mora_verify_overflow_parking(tracked_window_t* window);
+BOOL mora_sync_workspace_visibility(void);
+BOOL mora_sync_workspace_visibility_ex(BOOL recheck);
 
-void mora_repark_windows(void);
+void mora_layout_dispose(void);
+BOOL mora_manager_activate_layout(mora_index_t workspace);
 
 void mora_reset_arrangement(mora_index_t workspace);
 
@@ -72,9 +65,7 @@ void mora_reset_focus_guard(void);
 
 void mora_pick_window_event(DWORD event, HWND hwnd);
 
-/* Size limits of one window, outer size in monitor pixels. minimum is what
- * the layout must give it; maximum is the app's cap on that axis, 0 meaning
- * uncapped, so a capped window never gets a size it cannot take. */
+/* Outer size limits in monitor pixels; maximum 0 means uncapped on that axis. */
 typedef struct {
     SIZE minimum;
     SIZE maximum;

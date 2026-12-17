@@ -6,8 +6,7 @@
 
 #pragma comment(lib, "user32.lib")
 
-/* The foreground window's workspace monitor, else the foreground window's
- * native monitor, else the cursor's monitor. */
+/* Foreground workspace's monitor, else native foreground monitor, else cursor. */
 mora_index_t mora_manager_hotkey_monitor(HWND foreground)
 {
     mora_index_t index = mora_manager_find_window(foreground);
@@ -40,7 +39,6 @@ mora_index_t mora_manager_next_window(mora_index_t workspace, mora_index_t curre
         return MORA_INVALID_INDEX;
     }
 
-    /* Without a current window, the first step lands on an end. */
     mora_index_t index = current < count ? current : step < 0 ? 0 : count - 1;
 
     for (mora_index_t visited = 0; visited < count; ++visited) {
@@ -108,8 +106,7 @@ BOOL mora_manager_dispatch_hotkey(size_t id, HWND foreground, mora_index_t monit
     }
 
     if (mora_manager_pick()->held) {
-        /* Alt+letter and Alt+digit name where the held window goes, whether
-         * or not Alt is let go first. Alt+M again cancels. */
+        /* While holding, Alt+key picks a target; Alt+M cancels. */
         if (binding->command == MORA_KEY_PICK) {
             mora_manager_cancel_pick();
 
@@ -166,8 +163,7 @@ BOOL mora_manager_dispatch_hotkey(size_t id, HWND foreground, mora_index_t monit
         return mora_manager_toggle_manual(workspace);
 
     case MORA_KEY_CLOSE:
-        /* As if its close button was clicked, so the app can still ask to
-         * save. Unlike WM_CLOSE, this also reaches elevated windows. */
+        /* Like clicking close; reaches elevated windows unlike WM_CLOSE. */
         return mora_managed_foreground(foreground, workspace, FALSE) != MORA_INVALID_INDEX &&
             PostMessageW(foreground, WM_SYSCOMMAND, SC_CLOSE, 0);
 

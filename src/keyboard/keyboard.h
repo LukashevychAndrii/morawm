@@ -25,9 +25,7 @@ void mora_keyboard_unregister(HWND receiver);
 #define MORA_PICK_ID_BASE 0x1000
 #define MORA_LETTER_COUNT 26
 
-/* While a window is held, claim each of `keys` ('A'-'Z', '1'-'9') with and
- * without Alt, and Escape. A key another program or a binding already owns
- * is skipped: Alt+H, for example, arrives as its binding instead. */
+/* Claims pick keys with and without Alt, plus Escape; keys already owned are skipped. */
 void mora_keyboard_register_pick(HWND receiver, const wchar_t* keys);
 void mora_keyboard_unregister_pick(HWND receiver);
 wchar_t mora_keyboard_pick_key(size_t id);

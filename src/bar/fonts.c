@@ -29,14 +29,12 @@ static BOOL mora_font_exists(const wchar_t* face)
     return found;
 }
 
-/* Windows 11 ships Segoe UI Variable; older systems fall back to Segoe UI. */
 static const wchar_t* mora_pick_font_face(void)
 {
     return mora_font_exists(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI";
 }
 
-/* The system symbol font: Segoe Fluent Icons on Windows 11, else Segoe MDL2
- * Assets. Both put the media symbols at the same code points. */
+/* Segoe Fluent Icons on Windows 11, else MDL2 Assets (same glyph codes). */
 static const wchar_t* mora_pick_symbol_face(void)
 {
     return mora_font_exists(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";

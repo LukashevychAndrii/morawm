@@ -95,7 +95,6 @@ static LONG WINAPI mora_crash_handler(EXCEPTION_POINTERS* exception)
     }
 
     mora_log_crash_stack(exception);
-    /* Best effort: state may be corrupt, and a second fault ends the process. */
     mora_restore_desktop();
 
     return EXCEPTION_CONTINUE_SEARCH;

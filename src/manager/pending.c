@@ -3,9 +3,6 @@
 #include "common/array.h"
 #include "detection/window_detection.h"
 
-/* A freshly created UWP frame may not host its app yet, so it is classified
- * again every MORA_PENDING_RETRY_MS until it resolves or the attempts run out. */
-
 mora_pending_list_t g_pending;
 
 static size_t mora_find_pending(HWND hwnd)

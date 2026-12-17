@@ -4,11 +4,9 @@
 
 #pragma comment(lib, "user32.lib")
 
-/* The display each workspace belongs to. It survives the display being
- * unplugged, so the workspace can return when it is plugged in again. */
+/* Home display per workspace, kept across unplug/replug. */
 static wchar_t g_home[MORA_WORKSPACE_COUNT][CCHDEVICENAME];
-/* Was shown on its display when that display was removed: shown there again
- * when it returns. */
+
 static BOOL g_return_visible[MORA_WORKSPACE_COUNT];
 
 void mora_remember_home(mora_index_t workspace)
@@ -103,8 +101,6 @@ BOOL mora_manager_set_monitors(const mora_monitor_t* monitors, size_t count)
         }
     }
 
-    /* A monitor added to the right can reach where windows were parked. */
-    mora_repark_windows();
     mora_reset_focus_guard();
     mora_sync_workspace_visibility();
     mora_manager_tile();
@@ -112,8 +108,7 @@ BOOL mora_manager_set_monitors(const mora_monitor_t* monitors, size_t count)
     return TRUE;
 }
 
-/* Keep floating and manually arranged windows where they were relative to
- * their monitor. Tiles are placed by the next layout. */
+/* Moves floating/manual windows along with their monitor. */
 static void mora_translate_arrangement(mora_index_t workspace, const RECT* from, const RECT* to)
 {
     LONG dx = to->left - from->left, dy = to->top - from->top;
@@ -126,13 +121,11 @@ static void mora_translate_arrangement(mora_index_t workspace, const RECT* from,
             continue;
         }
 
-        if (!(state->manual || window->floating || window->fullscreen) || window->parked ||
-            window->hidden_by_workspace || !IsWindowVisible(window->hwnd)) {
+        if (!(state->manual || window->floating || window->fullscreen) || window->hidden ||
+            !IsWindowVisible(window->hwnd)) {
             continue;
         }
 
-        /* The restore position moves a maximized window to the monitor it
-         * lands on, and a minimized one returns there. */
         WINDOWPLACEMENT placement = { .length = sizeof(placement) };
 
         if (!GetWindowPlacement(window->hwnd, &placement)) {

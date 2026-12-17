@@ -7,7 +7,6 @@
 
 #define MORA_CONFIG_COMMAND_CAPACITY 1024
 #define MORA_CONFIG_MAX_PROCESSES 64
-/* Windows launched by an exec rule are still routed this long after startup. */
 #define MORA_CONFIG_MATCH_MS 60000
 
 typedef struct {
@@ -19,7 +18,6 @@ typedef struct {
     wchar_t command[MORA_CONFIG_COMMAND_CAPACITY];
     mora_config_placement_t placement;
 
-    /* Set once the launch succeeded; a failed launch never matches. */
     DWORD pid;
     ULONGLONG deadline;
     BOOL launched;

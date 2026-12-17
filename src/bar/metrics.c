@@ -4,31 +4,30 @@
 
 mora_bar_metrics_t mora_bar_metrics(UINT dpi)
 {
-#define MORA_SCALE(value) mora_scale((value), dpi)
     mora_bar_metrics_t metrics = {
-        .height = MORA_SCALE(28),
-        .inset = MORA_SCALE(14),
-        .mark = MORA_SCALE(28),
-        .spacing = MORA_SCALE(14),
-        .cell = MORA_SCALE(24),
-        .slot_icon = MORA_SCALE(16),
-        .hairline = max(1, MORA_SCALE(1)),
-        .radius = MORA_SCALE(6),
-        .key = MORA_SCALE(16),
-        .font_height = MORA_SCALE(11),
-        .title_height = MORA_SCALE(12),
-        .media = MORA_SCALE(280),
-        .button = MORA_SCALE(22),
-        .button_glyph = MORA_SCALE(10),
-        .icon = MORA_SCALE(18),
-        .icon_gap = MORA_SCALE(5),
-        .tracking = max(1, MORA_SCALE(1)),
-        .chip_padding = MORA_SCALE(7),
-        .chip_gap = MORA_SCALE(2),
-        .chip_text = MORA_SCALE(150),
-        .chip_text_min = MORA_SCALE(36),
+        .height = mora_scale(28, dpi),
+        .inset = mora_scale(14, dpi),
+        .mark = mora_scale(28, dpi),
+        .spacing = mora_scale(14, dpi),
+        .cell = mora_scale(24, dpi),
+        .slot_icon = mora_scale(16, dpi),
+        .hairline = max(1, mora_scale(1, dpi)),
+        .radius = mora_scale(6, dpi),
+        .key = mora_scale(16, dpi),
+        .font_height = mora_scale(11, dpi),
+        .title_height = mora_scale(12, dpi),
+        .media = mora_scale(280, dpi),
+        .button = mora_scale(22, dpi),
+        .button_glyph = mora_scale(10, dpi),
+        .icon = mora_scale(18, dpi),
+        .icon_gap = mora_scale(5, dpi),
+        .tracking = max(1, mora_scale(1, dpi)),
+        .chip_padding = mora_scale(7, dpi),
+        .chip_gap = mora_scale(2, dpi),
+        .chip_text = mora_scale(150, dpi),
+        .chip_text_min = mora_scale(36, dpi),
     };
-#undef MORA_SCALE
+
     metrics.origin = metrics.inset + metrics.mark + 2 * metrics.spacing;
 
     return metrics;
@@ -39,21 +38,18 @@ mora_bar_slot_t mora_bar_slot(const mora_workspace_state_t* state, mora_index_t 
     if (monitor >= state->monitor_count || workspace >= MORA_WORKSPACE_COUNT) {
         return MORA_SLOT_EMPTY;
     }
-
     if (state->active_workspace[monitor] == workspace) {
         return MORA_SLOT_SHOWN;
     }
-
-    const workspace_t* entry = &state->workspaces[workspace];
-
     if (mora_workspace_is_active(state, workspace)) {
         return MORA_SLOT_ELSEWHERE;
     }
 
+    const workspace_t* entry = &state->workspaces[workspace];
+
     if (entry->window_count == 0) {
         return MORA_SLOT_EMPTY;
     }
-
     return entry->monitor_index == monitor ? MORA_SLOT_OCCUPIED : MORA_SLOT_ELSEWHERE;
 }
 
@@ -69,7 +65,6 @@ int mora_bar_workspaces_right(const mora_bar_metrics_t* metrics, const UINT icon
     for (mora_index_t i = 0; i < MORA_WORKSPACE_COUNT; ++i) {
         right += mora_bar_slot_width(metrics, icons[i]);
     }
-
     return right;
 }
 
@@ -89,6 +84,5 @@ mora_index_t mora_bar_hit_workspace(const mora_bar_metrics_t* metrics, const UIN
             return i;
         }
     }
-
     return MORA_INVALID_INDEX;
 }

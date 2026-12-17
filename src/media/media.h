@@ -15,8 +15,7 @@ typedef struct {
     wchar_t artist[MORA_MEDIA_TEXT_CAPACITY];
 } mora_media_t;
 
-/* Starts listening on a background thread. `message` is posted to `notify`
- * whenever what is playing changes; read it with mora_media_get. */
+/* Starts listening in the background and posts `message` to `notify` on changes. */
 BOOL mora_media_start(HWND notify, UINT message);
 void mora_media_get(mora_media_t* media);
 

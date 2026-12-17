@@ -2,11 +2,8 @@
 
 #pragma comment(lib, "user32.lib")
 
-/* Windows lets only the process that received the last input take the
- * foreground. After a click closes or minimizes a window that is another
- * app, so Windows' own choice would stand, which can be a parked window of
- * another workspace. Sharing the foreground thread's input state for the
- * call lifts that restriction. A hung foreground thread is left alone. */
+/* Share the foreground thread's input state so SetForegroundWindow works
+ * after another app's window closes; skip hung threads. */
 static BOOL mora_set_foreground(HWND hwnd)
 {
     if (SetForegroundWindow(hwnd)) {
@@ -58,7 +55,6 @@ void mora_focus_workspace(mora_index_t workspace_index)
         return;
     }
 
-    /* Give an empty workspace a foreground target for subsequent hotkeys. */
     mora_index_t monitor = workspace->monitor_index;
 
     if (monitor < g_state.monitor_count && g_monitors[monitor].bar_hwnd) {
@@ -84,8 +80,7 @@ void mora_move_cursor_to_workspace(mora_index_t workspace_index)
     const RECT* area = &g_monitors[workspace->monitor_index].work_area;
     POINT target = mora_rect_center(*area);
 
-    /* Windows coming back from parking move asynchronously, so their tile is
-     * where they are about to be. */
+    /* Parked windows move asynchronously; aim at their upcoming tile. */
     HWND focused = workspace->focused_window;
 
     for (size_t i = 0; focused && i < g_layout.count; ++i) {
@@ -117,7 +112,6 @@ BOOL mora_focus_window(HWND hwnd)
     }
 
     if (mora_window(index)->overflow) {
-        /* Reveal before activation; otherwise focus would land off-screen. */
         mora_workspace_remember_focus(&g_state, hwnd);
         mora_manager_tile();
     }

@@ -14,32 +14,26 @@ static inline void* mora_array_reserve(
     if (element_size == 0 || required > SIZE_MAX / element_size) {
         return NULL;
     }
-
     if (required <= *capacity) {
         return entries;
     }
 
-    size_t next_capacity = *capacity ? *capacity : MORA_ARRAY_INITIAL_CAPACITY;
+    size_t next = *capacity ? *capacity : MORA_ARRAY_INITIAL_CAPACITY;
 
-    while (next_capacity < required) {
-        if (next_capacity > SIZE_MAX / 2) {
-            next_capacity = required;
+    while (next < required) {
+        size_t doubled = next * 2;
+
+        if (doubled <= next || doubled > SIZE_MAX / element_size) {
+            next = required;
             break;
         }
-
-        next_capacity *= 2;
+        next = doubled;
     }
 
-    if (next_capacity > SIZE_MAX / element_size) {
-        next_capacity = required;
+    void* grown = realloc(entries, next * element_size);
+
+    if (grown) {
+        *capacity = next;
     }
-
-    void* next_entries = realloc(entries, next_capacity * element_size);
-
-    if (next_entries) {
-        *capacity = next_capacity;
-    }
-
-    return next_entries;
+    return grown;
 }
-

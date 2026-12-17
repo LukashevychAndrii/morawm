@@ -101,7 +101,6 @@ void mora_log(_Printf_format_string_ const wchar_t* format, ...)
     va_list args;
 
     va_start(args, format);
-    /* Leaves room for the line break; a longer message is cut short. */
     (void)_vsnwprintf_s(line + prefix, _countof(line) - prefix - 2, _TRUNCATE, format, args);
     va_end(args);
     wcscat_s(line, _countof(line), L"\r\n");

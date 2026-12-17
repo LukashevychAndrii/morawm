@@ -66,7 +66,6 @@ BOOL mora_config_spawn(const wchar_t* command, DWORD* pid)
         *pid = 0;
     }
 
-    /* CreateProcessW may write to the command line buffer. */
     wchar_t line[MORA_CONFIG_COMMAND_CAPACITY];
 
     if (wcscpy_s(line, _countof(line), command) != 0) {
@@ -89,8 +88,7 @@ BOOL mora_config_spawn(const wchar_t* command, DWORD* pid)
 
     DWORD create_error = GetLastError();
 
-    /* ShellExecute resolves what CreateProcessW does not: .cmd and .bat
-     * scripts, documents, URLs, and programs registered via App Paths. */
+    /* ShellExecute handles scripts, documents, URLs, and App Paths. */
     wchar_t file[MORA_CONFIG_COMMAND_CAPACITY];
     const wchar_t* parameters = NULL;
 
@@ -152,7 +150,6 @@ BOOL mora_config_process_matches(DWORD pid, DWORD ancestor)
         return FALSE;
     }
 
-    /* Bounded: launcher chains are short, and a bad parent id would not loop. */
     BOOL matched = FALSE;
     DWORD walk = pid;
 
