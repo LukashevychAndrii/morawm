@@ -211,7 +211,7 @@ static void test_workspace_on_the_other_monitor_is_jumped_to_with_the_cursor(voi
     TEST_ASSERT_TRUE(press(MORA_KEY_MOVE_WORKSPACE, 4));
     TEST_ASSERT_EQUAL_UINT32(1, mora_manager_state()->workspaces[4].monitor_index);
     settle(200);
-    TEST_ASSERT_TRUE(entry(sent)->hidden);
+    TEST_ASSERT_TRUE(entry(sent)->parked);
 
     TEST_ASSERT_TRUE(test_focus_fixture(left));
     center_cursor_on(0);
@@ -221,7 +221,7 @@ static void test_workspace_on_the_other_monitor_is_jumped_to_with_the_cursor(voi
     TEST_ASSERT_EQUAL_UINT32(4, mora_manager_state()->active_workspace[1]);
     TEST_ASSERT_EQUAL_size_t(1, cursor_monitor());
     TEST_ASSERT_EQUAL_size_t(1, window_monitor(sent));
-    TEST_ASSERT_TRUE(entry(right)->hidden);
+    TEST_ASSERT_TRUE(entry(right)->parked);
     printf("After Alt+5 from the left monitor (foreground: %s):\n",
         GetForegroundWindow() == sent ? "sent" : "other");
     print_window("left", left);

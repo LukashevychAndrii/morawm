@@ -6,7 +6,19 @@
 #pragma comment(lib, "user32.lib")
 
 static const wchar_t MORA_PROP_STYLED[] = L"MoraWM.Styled";
+const wchar_t MORA_PROP_PARKED_FROM[] = L"MoraWM.ParkedFrom";
 const wchar_t MORA_PROP_HIDDEN[] = L"MoraWM.Hidden";
+
+/* A NULL property means "absent", so values are shifted and tagged with 1. */
+HANDLE mora_encode_prop(LONG value)
+{
+    return (HANDLE)(((INT_PTR)value << 1) | 1);
+}
+
+LONG mora_decode_prop(HANDLE prop)
+{
+    return (LONG)((INT_PTR)prop >> 1);
+}
 
 static void mora_set_window_style(HWND hwnd, BOOL managed)
 {
@@ -22,25 +34,29 @@ static void mora_set_window_style(HWND hwnd, BOOL managed)
 void mora_style_window(HWND hwnd)
 {
     mora_set_window_style(hwnd, TRUE);
-    (void)SetPropW(hwnd, MORA_PROP_STYLED, (HANDLE)1);
+    (void)SetPropW(hwnd, MORA_PROP_STYLED, mora_encode_prop(TRUE));
 }
 
-void mora_undo_placement_props(HWND hwnd)
+HANDLE mora_undo_placement_props(HWND hwnd)
 {
+    HANDLE parked_from = RemovePropW(hwnd, MORA_PROP_PARKED_FROM);
+
+    if (parked_from) {
+        mora_move_window_left_edge(hwnd, mora_decode_prop(parked_from));
+    }
+
     HANDLE hidden = RemovePropW(hwnd, MORA_PROP_HIDDEN);
 
     if (hidden) {
-        ShowWindowAsync(hwnd, (INT_PTR)hidden == 2 ? SW_SHOWMINNOACTIVE : SW_SHOWNOACTIVATE);
+        ShowWindow(hwnd, mora_decode_prop(hidden) ? SW_SHOWMINNOACTIVE : SW_SHOWNOACTIVATE);
     }
+    return hidden;
 }
 
 void mora_release_window(HWND hwnd)
 {
-    HANDLE hidden = RemovePropW(hwnd, MORA_PROP_HIDDEN);
+    (void)mora_undo_placement_props(hwnd);
 
-    if (hidden) {
-        ShowWindow(hwnd, (INT_PTR)hidden == 2 ? SW_SHOWMINNOACTIVE : SW_SHOWNOACTIVATE);
-    }
     if (RemovePropW(hwnd, MORA_PROP_STYLED)) {
         mora_set_window_style(hwnd, FALSE);
     }

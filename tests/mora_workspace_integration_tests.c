@@ -135,18 +135,27 @@ static BOOL on_screen(HWND hwnd)
 {
     RECT rect;
 
-    pump();
     return IsWindowVisible(hwnd) && GetWindowRect(hwnd, &rect) &&
         MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) != NULL;
 }
 
+/* Parked windows stay visible but lie past every monitor, real or fake. */
 static BOOL parked(HWND hwnd)
 {
-    mora_index_t index = mora_manager_find_window(hwnd);
+    RECT rect, overlap;
 
-    pump();
-    return index != MORA_INVALID_INDEX && state()->windows.entries[index].hidden &&
-        !IsWindowVisible(hwnd);
+    if (!IsWindowVisible(hwnd) || !GetWindowRect(hwnd, &rect) ||
+        MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) != NULL) {
+        return FALSE;
+    }
+
+    for (size_t i = 0; i < _countof(MONITORS); ++i) {
+        if (IntersectRect(&overlap, &rect, &MONITORS[i].work_area)) {
+            return FALSE;
+        }
+    }
+
+    return TRUE;
 }
 
 void setUp(void)
@@ -227,7 +236,6 @@ static void test_delayed_hide_event_does_not_remove_a_restored_window(void)
     TEST_ASSERT_EQUAL_UINT(1, state()->workspaces[0].window_count);
     TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 0));
     event(EVENT_OBJECT_HIDE, hwnd);
-    pump();
     TEST_ASSERT_TRUE(IsWindowVisible(hwnd));
     TEST_ASSERT_EQUAL_UINT(1, state()->workspaces[0].window_count);
     TEST_ASSERT_TRUE(state()->windows.entries[mora_manager_find_window(hwnd)].tileable);
@@ -274,11 +282,9 @@ static void test_application_hidden_window_is_not_shown_by_switching(void)
     event(EVENT_OBJECT_HIDE, hwnd);
     TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 2));
     TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 0));
-    pump();
     TEST_ASSERT_FALSE(IsWindowVisible(hwnd));
     TEST_ASSERT_EQUAL_UINT(1, state()->workspaces[0].window_count);
     mora_manager_restore_windows();
-    pump();
     TEST_ASSERT_FALSE(IsWindowVisible(hwnd));
 }
 
@@ -292,7 +298,6 @@ static void test_window_transfer_to_inactive_and_other_monitor_workspaces(void)
     TEST_ASSERT_EQUAL_UINT(0, state()->workspaces[0].window_count);
     TEST_ASSERT_EQUAL_UINT(1, state()->workspaces[2].window_count);
     TEST_ASSERT_TRUE(mora_manager_move_window_to_workspace(hwnd, 1));
-    pump();
     TEST_ASSERT_TRUE(IsWindowVisible(hwnd));
     TEST_ASSERT_EQUAL_UINT(0, state()->workspaces[2].window_count);
     TEST_ASSERT_EQUAL_UINT(1, state()->workspaces[1].window_count);
@@ -314,6 +319,7 @@ static void test_workspace_switches_reuse_cached_layout_without_queries(void)
     mora_manager_tile();
     TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 2));
     TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 0));
+    settle();
     unsigned before_queries = minmax_queries;
     RECT before;
     GetWindowRect(first, &before);
@@ -322,6 +328,7 @@ static void test_workspace_switches_reuse_cached_layout_without_queries(void)
         TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 2));
         TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 0));
     }
+    settle();
 
     RECT after;
     GetWindowRect(first, &after);
@@ -549,11 +556,9 @@ static void test_minimized_inactive_window_is_hidden_not_parked(void)
     TEST_ASSERT_TRUE(track(hwnd));
     ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
     TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 2));
-    pump();
     TEST_ASSERT_FALSE(IsWindowVisible(hwnd));
-    TEST_ASSERT_TRUE(state()->windows.entries[mora_manager_find_window(hwnd)].hidden);
+    TEST_ASSERT_FALSE(state()->windows.entries[mora_manager_find_window(hwnd)].parked);
     TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 0));
-    pump();
     TEST_ASSERT_TRUE(IsWindowVisible(hwnd));
     TEST_ASSERT_TRUE(IsIconic(hwnd));
 }
@@ -587,11 +592,9 @@ static void test_recovery_undoes_what_a_killed_run_left_behind(void)
     ShowWindow(minimized, SW_SHOWMINNOACTIVE);
     TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 2));
     TEST_ASSERT_TRUE(parked(hwnd));
-    pump();
     TEST_ASSERT_FALSE(IsWindowVisible(minimized));
 
     mora_manager_recover_windows();
-    pump();
     RECT back;
 
     GetWindowRect(hwnd, &back);
@@ -786,13 +789,14 @@ static void test_oversized_and_rejected_placements_have_a_stable_fallback(void)
     TEST_ASSERT_FALSE(mora_manager_verify_layout());
     TEST_ASSERT_FALSE(mora_manager_layout_pending());
     TEST_ASSERT_EQUAL_UINT(1, layout()->count);
+    /* Even a window that refuses to park must not overlap the next selection. */
     TEST_ASSERT_TRUE(mora_manager_dispatch_hotkey(hotkey(MORA_KEY_FOCUS, 1), second, 0));
     settle();
     (void)mora_manager_verify_layout();
-    TEST_ASSERT_TRUE(parked(second));
+    TEST_ASSERT_FALSE(IsWindowVisible(second));
     TEST_ASSERT_TRUE(state()->windows.entries[mora_manager_find_window(second)].overflow);
     TEST_ASSERT_TRUE(mora_manager_dispatch_hotkey(hotkey(MORA_KEY_FOCUS, 1), first, 0));
-    TEST_ASSERT_FALSE(parked(second));
+    TEST_ASSERT_TRUE(IsWindowVisible(second));
     TEST_ASSERT_EQUAL_PTR(second, GetForegroundWindow());
 }
 
@@ -1155,7 +1159,7 @@ static void test_unplugged_monitor_workspaces_return_when_it_does(void)
     TEST_ASSERT_TRUE(mora_manager_set_monitors(returned, 2));
     TEST_ASSERT_EQUAL_UINT32(1, state()->active_workspace[0]);
     TEST_ASSERT_EQUAL_UINT32(0, state()->active_workspace[1]);
-    TEST_ASSERT_FALSE(entry(right)->hidden);
+    TEST_ASSERT_FALSE(entry(right)->parked);
     TEST_ASSERT_GREATER_OR_EQUAL_INT(700, tile_of(right)->pos.x + 8);
     TEST_ASSERT_LESS_THAN_INT(700, tile_of(left)->pos.x);
 

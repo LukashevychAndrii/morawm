@@ -50,6 +50,7 @@ typedef struct {
     BOOL tileable;
     BOOL hidden;
     BOOL minimized;
+    BOOL parked;
     BOOL overflow;
 
     /* User moved/resized/maximized it; layout leaves it alone until retile. */

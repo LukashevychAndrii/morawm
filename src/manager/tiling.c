@@ -369,6 +369,21 @@ static void mora_apply_tiles(const mora_tiling_layout_t* layout)
 
         RECT target = mora_tile_pos_rect(*pos);
 
+        if (window->parked) {
+            if (!SetPropW(tile->hwnd, MORA_PROP_PARKED_FROM, mora_encode_prop(target.left))) {
+                continue;
+            }
+            if (!SetWindowPos(tile->hwnd, HWND_NOTOPMOST, mora_parking_left(), pos->y, pos->width, pos->height,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)) {
+                mora_log_placement_failure(tile->hwnd, L"move rejected");
+                window->placement.failed = TRUE;
+            }
+            window->placement.target = target;
+            window->placement.verify = FALSE;
+            window->rect = target;
+            continue;
+        }
+
         if (!mora_place_window(tile->hwnd, target) &&
             !SetWindowPos(tile->hwnd, HWND_NOTOPMOST, pos->x, pos->y, pos->width, pos->height,
                 SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)) {
@@ -514,7 +529,13 @@ BOOL mora_manager_verify_layout(void)
         }
 
         window->placement.verify = FALSE;
-        changed |= mora_verify_tile(window);
+
+        if (window->overflow) {
+            mora_verify_overflow_parking(window);
+        }
+        else {
+            changed |= mora_verify_tile(window);
+        }
     }
 
     if (changed) {
@@ -739,6 +760,7 @@ BOOL mora_manager_toggle_floating(HWND hwnd)
     if (window->floating) {
         window->floating = FALSE;
     } else {
+        mora_unpark_window(window);
         window->overflow = FALSE;
         window->floating = TRUE;
         RECT rect = mora_floating_rect(window, &g_monitors[workspace->monitor_index]);

@@ -27,9 +27,12 @@ extern mora_tiling_layout_t g_layout;
 __declspec(noreturn) void mora_die_out_of_memory(const wchar_t* what);
 tracked_window_t* mora_window(mora_index_t index);
 
+extern const wchar_t MORA_PROP_PARKED_FROM[];
 extern const wchar_t MORA_PROP_HIDDEN[];
 
-void mora_undo_placement_props(HWND hwnd);
+HANDLE mora_encode_prop(LONG value);
+LONG mora_decode_prop(HANDLE prop);
+HANDLE mora_undo_placement_props(HWND hwnd);
 void mora_style_window(HWND hwnd);
 void mora_release_window(HWND hwnd);
 
@@ -46,6 +49,12 @@ mora_index_t mora_monitor_index(HMONITOR monitor);
 
 BOOL mora_sync_workspace_visibility(void);
 BOOL mora_sync_workspace_visibility_ex(BOOL recheck);
+
+LONG mora_parking_left(void);
+void mora_move_window_left_edge(HWND hwnd, LONG left);
+void mora_unpark_window(tracked_window_t* window);
+void mora_repark_windows(void);
+void mora_verify_overflow_parking(tracked_window_t* window);
 
 void mora_layout_dispose(void);
 BOOL mora_manager_activate_layout(mora_index_t workspace);

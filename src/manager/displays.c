@@ -101,6 +101,7 @@ BOOL mora_manager_set_monitors(const mora_monitor_t* monitors, size_t count)
         }
     }
 
+    mora_repark_windows();
     mora_reset_focus_guard();
     mora_sync_workspace_visibility();
     mora_manager_tile();
@@ -121,8 +122,8 @@ static void mora_translate_arrangement(mora_index_t workspace, const RECT* from,
             continue;
         }
 
-        if (!(state->manual || window->floating || window->fullscreen) || window->hidden ||
-            !IsWindowVisible(window->hwnd)) {
+        if (!(state->manual || window->floating || window->fullscreen) || window->parked ||
+            window->hidden || !IsWindowVisible(window->hwnd)) {
             continue;
         }
 

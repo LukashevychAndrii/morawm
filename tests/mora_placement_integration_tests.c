@@ -251,7 +251,7 @@ static void test_cross_process_minimum_query_and_async_size_rejection(void)
     pump_for(400);
     TEST_ASSERT_EQUAL_UINT(1, mora_manager_layout()->count);
     TEST_ASSERT_EQUAL_UINT(1, mora_manager_state()->workspaces[0].overflow_count);
-    TEST_ASSERT_NOT_NULL(GetPropW(second, L"MoraWM.Hidden"));
+    TEST_ASSERT_NOT_NULL(GetPropW(second, L"MoraWM.ParkedFrom"));
     DWORD_PTR result;
 
     TEST_ASSERT_TRUE(SendMessageTimeoutW(first, CONFIGURE, 0, 500, SMTO_ABORTIFHUNG, 1000, &result));
@@ -260,7 +260,7 @@ static void test_cross_process_minimum_query_and_async_size_rejection(void)
     pump_for(600);
     TEST_ASSERT_EQUAL_UINT(1, mora_manager_layout()->count);
     TEST_ASSERT_FALSE(mora_manager_layout_pending());
-    TEST_ASSERT_NOT_NULL(GetPropW(second, L"MoraWM.Hidden"));
+    TEST_ASSERT_NOT_NULL(GetPropW(second, L"MoraWM.ParkedFrom"));
 }
 
 static void test_real_close_and_minimize_events_keep_an_empty_workspace(void)
@@ -279,7 +279,7 @@ static void test_real_close_and_minimize_events_keep_an_empty_workspace(void)
     /* Windows may deny foreground activation to background processes. */
     TEST_ASSERT_EQUAL_UINT(0, mora_manager_state()->workspaces[2].window_count);
     TEST_ASSERT_NOT_EQUAL((UINT_PTR)inactive, (UINT_PTR)GetForegroundWindow());
-    TEST_ASSERT_TRUE(mora_manager_state()->windows.entries[mora_manager_find_window(inactive)].hidden);
+    TEST_ASSERT_TRUE(mora_manager_state()->windows.entries[mora_manager_find_window(inactive)].parked);
     active = fixture(0, 0);
     TEST_ASSERT_TRUE(test_focus_fixture(active));
     pump_for(100);
