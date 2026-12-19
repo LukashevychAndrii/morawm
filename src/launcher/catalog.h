@@ -25,6 +25,9 @@ typedef struct {
 
 /* Fills an empty catalog with installed apps (blocking). */
 HRESULT mora_launcher_load_catalog(mora_launcher_catalog_t* catalog);
+/* Product name of the program that owns a window, such as "Telegram Desktop". */
+BOOL mora_launcher_window_app_name(HWND hwnd, wchar_t* name, size_t capacity);
+
 void mora_launcher_free_catalog(mora_launcher_catalog_t* catalog);
 
 /* Web links never enter the catalog; other clutter sorts last. */

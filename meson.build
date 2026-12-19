@@ -41,7 +41,8 @@ endif
 
 winlibs = []
 foreach lib : ['kernel32', 'user32', 'gdi32', 'advapi32', 'dwmapi', 'psapi',
-               'Shcore', 'shell32', 'ole32', 'uuid', 'windowsapp', 'comctl32']
+               'Shcore', 'shell32', 'ole32', 'uuid', 'windowsapp', 'comctl32',
+               'version']
   winlibs += cc.find_library(lib)
 endforeach
 

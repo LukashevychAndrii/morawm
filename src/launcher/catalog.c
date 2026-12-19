@@ -1,5 +1,6 @@
 #define COBJMACROS
 #include "catalog.h"
+#include "detection/window_detection.h"
 
 #include "common/array.h"
 
@@ -271,4 +272,48 @@ void mora_launcher_free_catalog(mora_launcher_catalog_t* catalog)
 
     free(catalog->apps);
     *catalog = (mora_launcher_catalog_t){ 0 };
+}
+
+static BOOL mora_launcher_file_description(const wchar_t* path, wchar_t* name, size_t capacity)
+{
+    DWORD size = GetFileVersionInfoSizeW(path, NULL);
+    void* info = size ? malloc(size) : NULL;
+    const WORD* language = NULL;
+    const wchar_t* text = NULL;
+    wchar_t key[64];
+    UINT length = 0;
+
+    name[0] = L'\0';
+    if (info && GetFileVersionInfoW(path, 0, size, info) &&
+        VerQueryValueW(info, L"\\VarFileInfo\\Translation", (void**)&language, &length) &&
+        length >= 2 * sizeof(*language)) {
+        swprintf_s(key, _countof(key), L"\\StringFileInfo\\%04x%04x\\FileDescription", language[0], language[1]);
+        if (VerQueryValueW(info, key, (void**)&text, &length) && length) {
+            text += wcsspn(text, L" \t");
+            wcsncpy_s(name, capacity, text, _TRUNCATE);
+        }
+    }
+    free(info);
+
+    return name[0] != L'\0';
+}
+
+BOOL mora_launcher_window_app_name(HWND hwnd, wchar_t* name, size_t capacity)
+{
+    wchar_t path[MAX_PATH];
+
+    if (!mora_window_image_path(hwnd, path, _countof(path)) || mora_is_app_frame_host_path(path)) {
+        return FALSE;
+    }
+    if (!mora_launcher_file_description(path, name, capacity)) {
+        wcsncpy_s(name, capacity, mora_file_name(path), _TRUNCATE);
+
+        wchar_t* dot = wcsrchr(name, L'.');
+
+        if (dot) {
+            *dot = L'\0';
+        }
+    }
+
+    return name[0] != L'\0';
 }

@@ -92,7 +92,9 @@ static void mora_blend(UINT32* target, UINT32 source)
     unsigned green = min(((source >> 8) & 0xff) + ((((old >> 8) & 0xff) * keep + 127) / 255), 255u);
     unsigned blue = min((source & 0xff) + (((old & 0xff) * keep + 127) / 255), 255u);
 
-    *target = alpha << 24 | red << 16 | green << 8 | blue;
+    unsigned covered = alpha + ((old >> 24) * keep + 127) / 255;
+
+    *target = covered << 24 | red << 16 | green << 8 | blue;
 }
 
 static BOOL mora_canvas_bound(const mora_canvas_t* canvas, RECT* rect)
@@ -150,40 +152,6 @@ static float mora_corner_coverage(float x, float y, RECT rect, float radius)
     }
 
     return min(max(radius + 0.5f - sqrtf(dx * dx + dy * dy), 0.0f), 1.0f);
-}
-
-static float mora_shape_coverage(float x, float y, RECT rect, float radius)
-{
-    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) {
-        return 0.0f;
-    }
-
-    return radius > 0.0f ? mora_corner_coverage(x, y, rect, radius) : 1.0f;
-}
-
-void mora_canvas_outline(mora_canvas_t* canvas, RECT rect, int radius, COLORREF color, BYTE alpha)
-{
-    RECT area = rect;
-    RECT inner = rect;
-
-    InflateRect(&inner, -1, -1);
-    if (!mora_canvas_bound(canvas, &area)) {
-        return;
-    }
-
-    for (int y = area.top; y < area.bottom; ++y) {
-        UINT32* row = canvas->pixels + (size_t)y * canvas->width;
-
-        for (int x = area.left; x < area.right; ++x) {
-            float px = x + 0.5f, py = y + 0.5f;
-            float coverage = mora_shape_coverage(px, py, rect, (float)radius) -
-                mora_shape_coverage(px, py, inner, (float)max(radius - 1, 0));
-
-            if (coverage > 0.0f) {
-                mora_blend(row + x, mora_premultiply(color, (unsigned)(alpha * coverage + 0.5f)));
-            }
-        }
-    }
 }
 
 void mora_canvas_fill(mora_canvas_t* canvas, RECT rect, int radius, COLORREF color, BYTE alpha)
@@ -321,29 +289,18 @@ void mora_canvas_blit(mora_canvas_t* canvas, const UINT32* pixels, int left, int
     }
 }
 
-void mora_canvas_present(const mora_canvas_t* canvas, HWND layered, const RECT* dirty)
+void mora_canvas_present(const mora_canvas_t* canvas, HWND hwnd, const RECT* dirty)
 {
-    if (!canvas->pixels) {
+    RECT area = { 0, 0, canvas->width, canvas->height };
+
+    if (!canvas->pixels || (dirty && !IntersectRect(&area, &area, dirty))) {
         return;
     }
 
-    SIZE size = { canvas->width, canvas->height };
-    POINT origin = { 0, 0 };
-    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    HDC dc = GetDC(hwnd);
 
-    UPDATELAYEREDWINDOWINFO info = {
-        .cbSize = sizeof(info),
-        .psize = &size,
-        .hdcSrc = canvas->dc,
-        .pptSrc = &origin,
-        .pblend = &blend,
-        .dwFlags = ULW_ALPHA,
-        .prcDirty = dirty,
-    };
-
+    BitBlt(dc, area.left, area.top, area.right - area.left, area.bottom - area.top,
+        canvas->dc, area.left, area.top, SRCCOPY);
     GdiFlush();
-    if (!UpdateLayeredWindowIndirect(layered, &info) && dirty) {
-        info.prcDirty = NULL;
-        UpdateLayeredWindowIndirect(layered, &info);
-    }
+    ReleaseDC(hwnd, dc);
 }

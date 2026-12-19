@@ -59,3 +59,5 @@ mora_index_t mora_bar_hit_workspace(const mora_bar_metrics_t* metrics, const UIN
     int x, int y);
 
 void mora_bar_mark_pixels(UINT32* pixels, int size);
+
+BOOL mora_bar_window_icon_pixels(HWND hwnd, DWORD pid, int size, UINT32* pixels);

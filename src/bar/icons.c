@@ -204,6 +204,34 @@ const mora_icon_entry_t* mora_icon_for_window(const tracked_window_t* window, in
     return &g_icons[g_icon_count++];
 }
 
+BOOL mora_bar_window_icon_pixels(HWND hwnd, DWORD pid, int size, UINT32* pixels)
+{
+    if (!hwnd || !pixels || size <= 0) {
+        return FALSE;
+    }
+
+    tracked_window_t window = { .hwnd = hwnd, .pid = pid };
+    const mora_icon_entry_t* entry = mora_icon_for_window(&window, size);
+
+    if (!entry || !entry->image) {
+        return FALSE;
+    }
+
+    BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = size,
+        .biHeight = -size, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
+    HDC dc = CreateCompatibleDC(NULL);
+
+    if (!dc) {
+        return FALSE;
+    }
+
+    int lines = GetDIBits(dc, entry->image, 0, (UINT)size, pixels, &info, DIB_RGB_COLORS);
+
+    DeleteDC(dc);
+
+    return lines == size;
+}
+
 typedef struct {
     const tracked_window_t* window;
     BOOL minimized;
