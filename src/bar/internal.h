@@ -87,6 +87,7 @@ typedef struct {
     HWND hwnd;
     int size;
     HBITMAP image;
+    const UINT32* pixels;
     HDC dc;
     wchar_t program[MAX_PATH];
 } mora_icon_entry_t;

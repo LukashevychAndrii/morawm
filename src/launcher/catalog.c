@@ -5,6 +5,8 @@
 #include "common/array.h"
 
 #include <stdio.h>
+#include <string.h>
+#include <wchar.h>
 #include <wctype.h>
 
 typedef struct {
@@ -298,6 +300,48 @@ static BOOL mora_launcher_file_description(const wchar_t* path, wchar_t* name, s
     return name[0] != L'\0';
 }
 
+/* Version resources come from disk; cache per path. */
+#define MORA_LAUNCHER_NAME_CACHE 64
+#define MORA_LAUNCHER_NAME_CAPACITY 128
+
+typedef struct {
+    wchar_t path[MAX_PATH];
+    wchar_t name[MORA_LAUNCHER_NAME_CAPACITY];
+} mora_launcher_name_entry_t;
+
+static mora_launcher_name_entry_t g_name_cache[MORA_LAUNCHER_NAME_CACHE];
+static size_t g_name_cache_count, g_name_cache_next;
+
+static void mora_launcher_program_name(const wchar_t* path, wchar_t* name, size_t capacity)
+{
+    wchar_t result[MORA_LAUNCHER_NAME_CAPACITY];
+
+    for (size_t i = 0; i < g_name_cache_count; ++i) {
+        if (_wcsicmp(g_name_cache[i].path, path) == 0) {
+            wcsncpy_s(name, capacity, g_name_cache[i].name, _TRUNCATE);
+
+            return;
+        }
+    }
+
+    if (!mora_launcher_file_description(path, result, _countof(result))) {
+        wcsncpy_s(result, _countof(result), mora_file_name(path), _TRUNCATE);
+
+        wchar_t* dot = wcsrchr(result, L'.');
+
+        if (dot) {
+            *dot = L'\0';
+        }
+    }
+
+    size_t at = g_name_cache_count < MORA_LAUNCHER_NAME_CACHE
+        ? g_name_cache_count++ : g_name_cache_next++ % MORA_LAUNCHER_NAME_CACHE;
+
+    wcsncpy_s(g_name_cache[at].path, _countof(g_name_cache[at].path), path, _TRUNCATE);
+    wcsncpy_s(g_name_cache[at].name, _countof(g_name_cache[at].name), result, _TRUNCATE);
+    wcsncpy_s(name, capacity, result, _TRUNCATE);
+}
+
 BOOL mora_launcher_window_app_name(HWND hwnd, wchar_t* name, size_t capacity)
 {
     wchar_t path[MAX_PATH];
@@ -305,15 +349,8 @@ BOOL mora_launcher_window_app_name(HWND hwnd, wchar_t* name, size_t capacity)
     if (!mora_window_image_path(hwnd, path, _countof(path)) || mora_is_app_frame_host_path(path)) {
         return FALSE;
     }
-    if (!mora_launcher_file_description(path, name, capacity)) {
-        wcsncpy_s(name, capacity, mora_file_name(path), _TRUNCATE);
 
-        wchar_t* dot = wcsrchr(name, L'.');
-
-        if (dot) {
-            *dot = L'\0';
-        }
-    }
+    mora_launcher_program_name(path, name, capacity);
 
     return name[0] != L'\0';
 }

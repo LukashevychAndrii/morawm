@@ -1,6 +1,7 @@
 #include "internal.h"
 
 #include <shlobj.h>
+#include <string.h>
 #include <wchar.h>
 
 #include "detection/window_detection.h"
@@ -71,8 +72,9 @@ static HICON mora_window_icon(HWND hwnd)
     return icon ? icon : (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM);
 }
 
-static HBITMAP mora_render_icon(HICON icon, int size)
+static HBITMAP mora_render_icon(HICON icon, int size, const UINT32** out_pixels)
 {
+    *out_pixels = NULL;
     int large = size * MORA_ICON_OVERSAMPLE;
     BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = large,
         .biHeight = -large, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
@@ -137,6 +139,9 @@ static HBITMAP mora_render_icon(HICON icon, int size)
         DeleteObject(image);
         image = NULL;
     }
+    if (ok) {
+        *out_pixels = (const UINT32*)pixels;
+    }
 
     return image;
 }
@@ -179,7 +184,7 @@ const mora_icon_entry_t* mora_icon_for_window(const tracked_window_t* window, in
         icon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
     }
 
-    entry.image = icon ? mora_render_icon(icon, size) : NULL;
+    entry.image = icon ? mora_render_icon(icon, size, &entry.pixels) : NULL;
     if (entry.image) {
         entry.dc = CreateCompatibleDC(NULL);
         if (entry.dc) {
@@ -213,23 +218,13 @@ BOOL mora_bar_window_icon_pixels(HWND hwnd, DWORD pid, int size, UINT32* pixels)
     tracked_window_t window = { .hwnd = hwnd, .pid = pid };
     const mora_icon_entry_t* entry = mora_icon_for_window(&window, size);
 
-    if (!entry || !entry->image) {
+    if (!entry || !entry->image || !entry->pixels) {
         return FALSE;
     }
 
-    BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = size,
-        .biHeight = -size, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
-    HDC dc = CreateCompatibleDC(NULL);
+    memcpy(pixels, entry->pixels, (size_t)size * (size_t)size * sizeof(*pixels));
 
-    if (!dc) {
-        return FALSE;
-    }
-
-    int lines = GetDIBits(dc, entry->image, 0, (UINT)size, pixels, &info, DIB_RGB_COLORS);
-
-    DeleteDC(dc);
-
-    return lines == size;
+    return TRUE;
 }
 
 typedef struct {

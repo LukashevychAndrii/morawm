@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 #include <process.h>
 #include <shellapi.h>
+#include <string.h>
 #include <wchar.h>
 #include <windowsx.h>
 
@@ -41,7 +42,8 @@
 #define WM_MORA_LAUNCHER_LOADED (WM_APP + 2)
 #define WM_MORA_LAUNCHER_REDRAW (WM_APP + 3)
 #define WM_MORA_LAUNCHER_WARM (WM_APP + 4)
-#define MORA_LAUNCHER_WARM_BUDGET_MS 8
+#define MORA_LAUNCHER_WARM_BUDGET_MS 4
+#define MORA_LAUNCHER_DIRTY_MAX 12
 
 static const wchar_t MORA_LAUNCHER_CLASS[] = L"MoraWM.Launcher";
 
@@ -90,6 +92,18 @@ typedef struct {
 } mora_launcher_item_t;
 
 typedef struct {
+    BOOL named;
+    int title_rank;
+} mora_launcher_ranked_open_t;
+
+typedef struct {
+    HWND hwnd;
+    DWORD pid;
+    int size;
+    UINT32* pixels;
+} mora_launcher_window_icon_t;
+
+typedef struct {
     RECT search, section, list, footer;
     int row;
 } mora_launcher_layout_t;
@@ -109,22 +123,29 @@ static struct {
 
     mora_launcher_open_t* open;
     size_t open_count, open_capacity, open_hits;
+    mora_launcher_ranked_open_t* open_ranks;
+    size_t open_rank_capacity;
     mora_launcher_item_t* hits;
     size_t hit_count, hit_capacity;
     size_t top; /* First visible line. */
     int selected, wheel;
     mora_launcher_match_t* matches;
     size_t match_capacity;
+    wchar_t** folded_names;
+    size_t folded_count, folded_capacity;
+    const mora_launcher_app_t* folded_source;
+    size_t folded_source_count;
 
     HIMAGELIST icons[2];
     UINT32** icon_pixels;
     size_t icon_count;
     int icon_size;
-    UINT32* window_icon_pixels;
-    size_t window_icon_capacity;
-    size_t warm_next;
+    mora_launcher_window_icon_t* window_icons;
+    size_t window_icon_count, window_icon_capacity;
+    size_t warm_next, window_warm_next;
     UINT backdrop_dpi;
-    RECT dirty;
+    RECT dirty[MORA_LAUNCHER_DIRTY_MAX];
+    size_t dirty_count;
     BOOL redraw_posted;
     POINT mouse;
     BOOL caret_visible, launch_failed, launching, composing, com_initialized;
@@ -202,11 +223,52 @@ static void mora_launcher_invalidate(const RECT* rect)
         return;
     }
     GetClientRect(g.popup, &client);
-    if (rect) {
-        IntersectRect(&client, &client, rect);
+    if (client.right <= client.left || client.bottom <= client.top) {
+        return;
     }
-    UnionRect(&g.dirty, &g.dirty, &client);
-    if (!g.redraw_posted && !IsRectEmpty(&g.dirty)) {
+
+    RECT area = client;
+
+    if (rect && !IntersectRect(&area, &client, rect)) {
+        return;
+    }
+
+    if (EqualRect(&area, &client) ||
+        (g.dirty_count == 1 && EqualRect(&g.dirty[0], &client))) {
+        g.dirty_count = 1;
+        g.dirty[0] = client;
+    } else {
+        /* Separate rects keep distant-row hover repaints small. */
+        BOOL merged;
+
+        do {
+            merged = FALSE;
+            for (size_t i = 0; i < g.dirty_count; ++i) {
+                RECT overlap;
+
+                if (IntersectRect(&overlap, &g.dirty[i], &area)) {
+                    UnionRect(&area, &g.dirty[i], &area);
+                    memmove(&g.dirty[i], &g.dirty[i + 1],
+                        (g.dirty_count - i - 1) * sizeof(g.dirty[0]));
+                    --g.dirty_count;
+                    merged = TRUE;
+                    break;
+                }
+            }
+        } while (merged);
+
+        if (EqualRect(&area, &client)) {
+            g.dirty_count = 1;
+            g.dirty[0] = client;
+        } else if (g.dirty_count < _countof(g.dirty)) {
+            g.dirty[g.dirty_count++] = area;
+        } else {
+            g.dirty_count = 1;
+            g.dirty[0] = client;
+        }
+    }
+
+    if (!g.redraw_posted && g.dirty_count) {
         g.redraw_posted = PostMessageW(g.popup, WM_MORA_LAUNCHER_REDRAW, 0, 0);
     }
 }
@@ -299,6 +361,32 @@ static BOOL mora_launcher_is_separator(wchar_t c)
     return c == L' ' || c == L'-' || c == L'_' || c == L'.' || c == L'(';
 }
 
+static void mora_launcher_fold(wchar_t* dst, size_t capacity, const wchar_t* src)
+{
+    if (!capacity) {
+        return;
+    }
+    dst[0] = L'\0';
+    if (*src &&
+        LCMapStringEx(LOCALE_NAME_USER_DEFAULT, LCMAP_LOWERCASE, src, -1, dst, (int)capacity,
+            NULL, NULL, 0) <= 0) {
+        wcsncpy_s(dst, capacity, src, _TRUNCATE);
+    }
+}
+
+static wchar_t* mora_launcher_fold_alloc(const wchar_t* src)
+{
+    size_t length = wcslen(src);
+    size_t capacity = length * 2 + 2;
+    wchar_t* folded = malloc(capacity * sizeof(*folded));
+
+    if (folded) {
+        mora_launcher_fold(folded, capacity, src);
+    }
+
+    return folded;
+}
+
 /* "vsc" matches the initials of successive words. */
 static BOOL mora_launcher_initials_match(const wchar_t* name, const wchar_t* query)
 {
@@ -309,7 +397,7 @@ static BOOL mora_launcher_initials_match(const wchar_t* name, const wchar_t* que
             continue;
         }
         while (*name && ((name != start && !mora_launcher_is_separator(name[-1])) ||
-            CompareStringOrdinal(name, 1, query, 1, TRUE) != CSTR_EQUAL)) {
+            *name != *query)) {
             ++name;
         }
         if (!*name) {
@@ -320,23 +408,97 @@ static BOOL mora_launcher_initials_match(const wchar_t* name, const wchar_t* que
     return TRUE;
 }
 
-static int mora_launcher_rank(const wchar_t* name, const wchar_t* query)
+static int mora_launcher_rank_folded(const wchar_t* name, const wchar_t* query)
 {
-    if (!*query || CompareStringOrdinal(name, -1, query, -1, TRUE) == CSTR_EQUAL) {
+    if (!*query || wcscmp(name, query) == 0) {
         return MORA_RANK_EXACT;
     }
 
-    int offset = FindNLSStringEx(LOCALE_NAME_USER_DEFAULT, FIND_FROMSTART | NORM_IGNORECASE,
-        name, -1, query, -1, NULL, NULL, NULL, 0);
+    const wchar_t* at = wcsstr(name, query);
 
-    if (offset == 0) {
+    if (at == name) {
         return MORA_RANK_PREFIX;
     }
-    if (offset > 0) {
-        return mora_launcher_is_separator(name[offset - 1]) ? MORA_RANK_WORD : MORA_RANK_SUBSTRING;
+    if (at) {
+        return mora_launcher_is_separator(at[-1]) ? MORA_RANK_WORD : MORA_RANK_SUBSTRING;
     }
 
     return mora_launcher_initials_match(name, query) ? MORA_RANK_INITIALS : MORA_RANK_NONE;
+}
+
+static int mora_launcher_rank(const wchar_t* name, const wchar_t* query)
+{
+    if (!*query) {
+        return MORA_RANK_EXACT;
+    }
+
+    wchar_t* lower_name = mora_launcher_fold_alloc(name);
+    wchar_t* lower_query = mora_launcher_fold_alloc(query);
+
+    if (!lower_name || !lower_query) {
+        free(lower_name);
+        free(lower_query);
+
+        return MORA_RANK_NONE;
+    }
+
+    int rank = mora_launcher_rank_folded(lower_name, lower_query);
+
+    free(lower_name);
+    free(lower_query);
+
+    return rank;
+}
+
+static void mora_launcher_names_reset(void)
+{
+    for (size_t i = 0; i < g.folded_count; ++i) {
+        free(g.folded_names[i]);
+    }
+    free(g.folded_names);
+    g.folded_names = NULL;
+    g.folded_count = 0;
+    g.folded_capacity = 0;
+    g.folded_source = NULL;
+    g.folded_source_count = 0;
+}
+
+/* Fold app names once per catalog, not per key press. */
+static BOOL mora_launcher_names_prepare(void)
+{
+    if (g.folded_source == g.catalog.apps && g.folded_source_count == g.catalog.count) {
+        return g.folded_count == g.catalog.count;
+    }
+
+    mora_launcher_names_reset();
+    g.folded_source = g.catalog.apps;
+    g.folded_source_count = g.catalog.count;
+
+    if (!g.catalog.count) {
+        return TRUE;
+    }
+
+    wchar_t** names = mora_array_reserve(NULL, &g.folded_capacity, g.catalog.count, sizeof(*names));
+
+    if (!names) {
+        mora_launcher_names_reset();
+
+        return FALSE;
+    }
+    g.folded_names = names;
+
+    for (size_t i = 0; i < g.catalog.count; ++i) {
+        wchar_t* folded = mora_launcher_fold_alloc(g.catalog.apps[i].name);
+
+        if (!folded) {
+            mora_launcher_names_reset();
+
+            return FALSE;
+        }
+        g.folded_names[g.folded_count++] = folded;
+    }
+
+    return TRUE;
 }
 
 static const wchar_t* mora_launcher_read_query(wchar_t* query, int capacity)
@@ -394,6 +556,32 @@ static void mora_launcher_select(int index)
     }
 }
 
+static void mora_launcher_prune_window_icons(void)
+{
+    int size = mora_launcher_scale(MORA_LAUNCHER_ICON);
+    size_t kept = 0;
+
+    for (size_t i = 0; i < g.window_icon_count; ++i) {
+        mora_launcher_window_icon_t entry = g.window_icons[i];
+        BOOL keep = FALSE;
+
+        if (entry.size == size) {
+            for (size_t i_open = 0; i_open < g.open_count; ++i_open) {
+                if (g.open[i_open].hwnd == entry.hwnd && g.open[i_open].pid == entry.pid) {
+                    keep = TRUE;
+                    break;
+                }
+            }
+        }
+        if (keep) {
+            g.window_icons[kept++] = entry;
+        } else {
+            free(entry.pixels);
+        }
+    }
+    g.window_icon_count = kept;
+}
+
 /* Snapshot open windows in workspace order when the popup opens. */
 static void mora_launcher_collect_open(void)
 {
@@ -419,12 +607,18 @@ static void mora_launcher_collect_open(void)
             *entry = (mora_launcher_open_t){ .hwnd = window->hwnd, .pid = window->pid, .workspace = workspace,
                 .current = mora_workspace_is_active(state, workspace) };
             if (!GetWindowTextW(window->hwnd, entry->title, _countof(entry->title))) {
-                wcscpy_s(entry->title, _countof(entry->title), window->title);
+                wcsncpy_s(entry->title, _countof(entry->title), window->title, _TRUNCATE);
             }
             if (!mora_launcher_window_app_name(window->hwnd, entry->app, _countof(entry->app))) {
-                wcscpy_s(entry->app, _countof(entry->app), entry->title[0] ? entry->title : L"Window");
+                wcsncpy_s(entry->app, _countof(entry->app), entry->title[0] ? entry->title : L"Window", _TRUNCATE);
             }
         }
+    }
+
+    mora_launcher_prune_window_icons();
+    g.window_warm_next = 0;
+    if (g.open_count) {
+        PostMessageW(g.popup, WM_MORA_LAUNCHER_WARM, 0, 0);
     }
 }
 
@@ -432,12 +626,6 @@ static void mora_launcher_collect_open(void)
 static BOOL mora_launcher_is_number(const wchar_t* term)
 {
     return term[0] >= L'1' && term[0] < L'1' + MORA_WORKSPACE_COUNT && !term[1];
-}
-
-static BOOL mora_launcher_names_window(const mora_launcher_open_t* window, const wchar_t* term)
-{
-    return (mora_launcher_is_number(term) && (mora_index_t)(term[0] - L'1') == window->workspace) ||
-        mora_launcher_rank(window->app, term) != MORA_RANK_NONE;
 }
 
 static void mora_launcher_add_window(const mora_launcher_open_t* window, HWND keep, int* selected)
@@ -451,10 +639,14 @@ static void mora_launcher_add_window(const mora_launcher_open_t* window, HWND ke
 static void mora_launcher_filter(PCIDLIST_ABSOLUTE keep_selection, HWND keep_window)
 {
     wchar_t query[MORA_LAUNCHER_QUERY_LIMIT + 1];
+    wchar_t folded_query[MORA_LAUNCHER_QUERY_LIMIT * 2 + 2];
     const wchar_t* term = mora_launcher_read_query(query, _countof(query));
+    BOOL is_number = mora_launcher_is_number(term);
+    BOOL names_ready = mora_launcher_names_prepare();
     size_t matched = 0, named = 0;
     int selected = 0;
 
+    mora_launcher_fold(folded_query, _countof(folded_query), term);
     g.hit_count = 0;
     g.open_hits = 0;
     g.top = 0;
@@ -469,28 +661,50 @@ static void mora_launcher_filter(PCIDLIST_ABSOLUTE keep_selection, HWND keep_win
     if (matches) {
         g.matches = matches;
     }
+    mora_launcher_ranked_open_t* ranks = mora_array_reserve(g.open_ranks, &g.open_rank_capacity,
+        g.open_count, sizeof(*ranks));
+    if (ranks) {
+        g.open_ranks = ranks;
+    }
 
     if (hits) {
-        for (size_t i = 0; i < g.open_count; ++i) {
-            if (mora_launcher_names_window(&g.open[i], term)) {
-                mora_launcher_add_window(&g.open[i], keep_window, &selected);
-            }
-        }
-        named = g.hit_count;
-        /* Then title-only matches, such as a browser tab. */
-        for (size_t i = 0; i < g.open_count && !(named && mora_launcher_is_number(term)); ++i) {
-            int rank = mora_launcher_rank(g.open[i].title, term);
+        if (ranks) {
+            for (size_t i = 0; i < g.open_count; ++i) {
+                wchar_t app_folded[256 + 2];
+                wchar_t title_folded[MORA_TITLE_CAPACITY * 2 + 2];
+                mora_launcher_ranked_open_t rank = { 0 };
 
-            if (!mora_launcher_names_window(&g.open[i], term) &&
-                rank != MORA_RANK_NONE && rank != MORA_RANK_INITIALS) {
-                mora_launcher_add_window(&g.open[i], keep_window, &selected);
+                mora_launcher_fold(app_folded, _countof(app_folded), g.open[i].app);
+                rank.named = (is_number &&
+                    (mora_index_t)(term[0] - L'1') == g.open[i].workspace) ||
+                    mora_launcher_rank_folded(app_folded, folded_query) != MORA_RANK_NONE;
+                if (!rank.named) {
+                    mora_launcher_fold(title_folded, _countof(title_folded), g.open[i].title);
+                    rank.title_rank = mora_launcher_rank_folded(title_folded, folded_query);
+                } else {
+                    rank.title_rank = MORA_RANK_NONE;
+                }
+                ranks[i] = rank;
+                if (rank.named) {
+                    mora_launcher_add_window(&g.open[i], keep_window, &selected);
+                }
+            }
+            named = g.hit_count;
+            /* Then title-only matches, such as a browser tab. */
+            for (size_t i = 0; i < g.open_count && !(named && is_number); ++i) {
+                if (!ranks[i].named && ranks[i].title_rank != MORA_RANK_NONE &&
+                    ranks[i].title_rank != MORA_RANK_INITIALS) {
+                    mora_launcher_add_window(&g.open[i], keep_window, &selected);
+                }
             }
         }
         g.open_hits = g.hit_count;
 
         if (matches) {
             for (size_t i = 0; i < g.catalog.count; ++i) {
-                int rank = mora_launcher_rank(g.catalog.apps[i].name, term);
+                int rank = names_ready && i < g.folded_count
+                    ? mora_launcher_rank_folded(g.folded_names[i], folded_query)
+                    : mora_launcher_rank(g.catalog.apps[i].name, term);
 
                 if (rank != MORA_RANK_NONE) {
                     g.matches[matched++] = (mora_launcher_match_t){ &g.catalog.apps[i], rank };
@@ -572,6 +786,7 @@ static void mora_launcher_loaded(HRESULT result)
 
     g.catalog = g.pending;
     g.pending = (mora_launcher_catalog_t){ 0 };
+    mora_launcher_names_reset();
     g.loaded = TRUE;
     g.load_failed = FALSE;
     g.loaded_at = GetTickCount64();
@@ -975,25 +1190,55 @@ static void mora_launcher_draw_app_icon(int index, int left, int top, int size)
     mora_canvas_blit(&g.canvas, mora_launcher_icon_pixels(index, size), left, top, size);
 }
 
+static UINT32* mora_launcher_window_icon(const mora_launcher_open_t* window, int size)
+{
+    if (!window || size <= 0) {
+        return NULL;
+    }
+
+    for (size_t i = 0; i < g.window_icon_count; ++i) {
+        if (g.window_icons[i].hwnd == window->hwnd && g.window_icons[i].pid == window->pid &&
+            g.window_icons[i].size == size) {
+            return g.window_icons[i].pixels;
+        }
+    }
+
+    if (g.window_icon_count == g.window_icon_capacity) {
+        size_t capacity = g.window_icon_capacity ? g.window_icon_capacity * 2 : 16;
+        mora_launcher_window_icon_t* grown = realloc(g.window_icons, capacity * sizeof(*grown));
+
+        if (!grown) {
+            return NULL;
+        }
+        g.window_icons = grown;
+        g.window_icon_capacity = capacity;
+    }
+
+    size_t count = (size_t)size * (size_t)size;
+    UINT32* pixels = malloc(count * sizeof(*pixels));
+
+    if (!pixels) {
+        return NULL;
+    }
+    if (!mora_bar_window_icon_pixels(window->hwnd, window->pid, size, pixels)) {
+        free(pixels);
+        pixels = NULL;
+    }
+    g.window_icons[g.window_icon_count++] = (mora_launcher_window_icon_t){
+        .hwnd = window->hwnd, .pid = window->pid, .size = size, .pixels = pixels };
+    return pixels;
+}
+
 static void mora_launcher_draw_window_icon(const mora_launcher_open_t* window, int left, int top, int size)
 {
-    size_t count = (size_t)size * (size_t)size;
-
     if (!window || size <= 0) {
         return;
     }
-    if (count > g.window_icon_capacity) {
-        UINT32* grown = realloc(g.window_icon_pixels, count * sizeof(*grown));
 
-        if (!grown) {
-            return;
-        }
-        g.window_icon_pixels = grown;
-        g.window_icon_capacity = count;
-    }
-    if (g.window_icon_pixels &&
-        mora_bar_window_icon_pixels(window->hwnd, window->pid, size, g.window_icon_pixels)) {
-        mora_canvas_blit(&g.canvas, g.window_icon_pixels, left, top, size);
+    UINT32* pixels = mora_launcher_window_icon(window, size);
+
+    if (pixels) {
+        mora_canvas_blit(&g.canvas, pixels, left, top, size);
     }
 }
 
@@ -1009,8 +1254,12 @@ static void mora_launcher_warm_icons(void)
         mora_launcher_popup_height())) {
         return;
     }
-    while (g.warm_next < g.catalog.count) {
-        mora_launcher_icon_pixels(g.catalog.apps[g.warm_next++].icon, size);
+    while (g.window_warm_next < g.open_count || g.warm_next < g.catalog.count) {
+        if (g.window_warm_next < g.open_count) {
+            mora_launcher_window_icon(&g.open[g.window_warm_next++], size);
+        } else {
+            mora_launcher_icon_pixels(g.catalog.apps[g.warm_next++].icon, size);
+        }
         QueryPerformanceCounter(&now);
         double elapsed = (double)(now.QuadPart - start.QuadPart) * 1000.0 / (double)frequency.QuadPart;
 
@@ -1018,7 +1267,7 @@ static void mora_launcher_warm_icons(void)
             break;
         }
     }
-    if (g.warm_next < g.catalog.count) {
+    if (g.window_warm_next < g.open_count || g.warm_next < g.catalog.count) {
         PostMessageW(g.popup, WM_MORA_LAUNCHER_WARM, 0, 0);
     }
 }
@@ -1167,19 +1416,36 @@ static BOOL mora_launcher_touches(const RECT* dirty, RECT area)
     return IntersectRect(&overlap, dirty, &area);
 }
 
-static void mora_launcher_paint_list(const mora_launcher_layout_t* layout, const RECT* dirty)
+static BOOL mora_launcher_touches_any(const RECT* dirty, size_t count, RECT area)
+{
+    if (!dirty || !count) {
+        return TRUE;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (mora_launcher_touches(&dirty[i], area)) {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+static void mora_launcher_paint_list(const mora_launcher_layout_t* layout, const RECT* dirty, size_t dirty_count)
 {
     RECT section = layout->section;
+    BOOL full = !dirty || !dirty_count;
 
-    if (!dirty || mora_launcher_touches(dirty, section)) {
-        mora_canvas_restore(&g.canvas, section);
+    if (full || mora_launcher_touches_any(dirty, dirty_count, section)) {
+        if (!full) {
+            mora_canvas_restore(&g.canvas, section);
+        }
         section.left += mora_launcher_scale(10);
         const wchar_t* heading = !g.hit_count ? L"Results" : g.top < g.open_hits ? L"Open" : L"Applications";
         mora_launcher_text(g.small_font, heading, section, 0, MORA_MUTED);
     }
 
     if (!g.hit_count) {
-        if (!dirty) {
+        if (full) {
             mora_launcher_text(g.row_font, mora_launcher_status(), layout->list, DT_CENTER, MORA_MUTED);
         }
         return;
@@ -1192,10 +1458,10 @@ static void mora_launcher_paint_list(const mora_launcher_layout_t* layout, const
         if (top + layout->row > layout->list.bottom) {
             break;
         }
-        if (dirty && !mora_launcher_touches(dirty, row)) {
+        if (!full && !mora_launcher_touches_any(dirty, dirty_count, row)) {
             continue;
         }
-        if (dirty) {
+        if (!full) {
             mora_canvas_restore(&g.canvas, row);
         }
 
@@ -1283,45 +1549,59 @@ static void mora_launcher_paint_backdrop(const mora_launcher_layout_t* layout)
 static void mora_launcher_redraw(void)
 {
     RECT client;
-    RECT dirty = g.dirty;
+    RECT dirty[MORA_LAUNCHER_DIRTY_MAX];
+    size_t count = min(g.dirty_count, _countof(g.dirty));
 
-    g.dirty = (RECT){ 0 };
+    memcpy(dirty, g.dirty, count * sizeof(dirty[0]));
+    g.dirty_count = 0;
     g.redraw_posted = FALSE;
     GetClientRect(g.popup, &client);
-    if (IsRectEmpty(&dirty)) {
+    if (!count || IsRectEmpty(&client)) {
         return;
     }
-    if (mora_canvas_resize(&g.canvas, client.right, client.bottom)) {
-        mora_launcher_layout_t layout = mora_launcher_layout();
-        BOOL full = EqualRect(&dirty, &client);
+    if (!mora_canvas_resize(&g.canvas, client.right, client.bottom)) {
+        return;
+    }
 
-        if (!g.canvas.saved || g.backdrop_dpi != g.dpi) {
-            mora_launcher_paint_backdrop(&layout);
-            mora_canvas_save(&g.canvas);
-            g.backdrop_dpi = g.dpi;
+    mora_launcher_layout_t layout = mora_launcher_layout();
+    BOOL full = FALSE;
+
+    for (size_t i = 0; i < count; ++i) {
+        if (EqualRect(&dirty[i], &client)) {
             full = TRUE;
-        } else if (full) {
-            mora_canvas_restore(&g.canvas, client);
         }
+    }
+    if (!g.canvas.saved || g.backdrop_dpi != g.dpi) {
+        mora_launcher_paint_backdrop(&layout);
+        mora_canvas_save(&g.canvas);
+        g.backdrop_dpi = g.dpi;
+        full = TRUE;
+    } else if (full) {
+        mora_canvas_restore(&g.canvas, client);
+    }
 
-        if (full) {
-            mora_launcher_paint_search(layout.search);
-            mora_launcher_paint_list(&layout, NULL);
-            mora_launcher_paint_footer(layout.footer);
-            mora_canvas_present(&g.canvas, g.popup, NULL);
-        } else {
-            if (mora_launcher_touches(&dirty, layout.search)) {
-                mora_canvas_restore(&g.canvas, layout.search);
-                mora_launcher_paint_search(layout.search);
-                UnionRect(&dirty, &dirty, &layout.search);
-            }
-            mora_launcher_paint_list(&layout, &dirty);
-            if (mora_launcher_touches(&dirty, layout.footer)) {
-                mora_canvas_restore(&g.canvas, layout.footer);
-                mora_launcher_paint_footer(layout.footer);
-                UnionRect(&dirty, &dirty, &layout.footer);
-            }
-            mora_canvas_present(&g.canvas, g.popup, &dirty);
+    if (full) {
+        mora_launcher_paint_search(layout.search);
+        mora_launcher_paint_list(&layout, NULL, 0);
+        mora_launcher_paint_footer(layout.footer);
+        mora_canvas_present(&g.canvas, g.popup, NULL);
+        return;
+    }
+
+    if (mora_launcher_touches_any(dirty, count, layout.search)) {
+        mora_canvas_restore(&g.canvas, layout.search);
+        mora_launcher_paint_search(layout.search);
+    }
+    mora_launcher_paint_list(&layout, dirty, count);
+    if (mora_launcher_touches_any(dirty, count, layout.footer)) {
+        mora_canvas_restore(&g.canvas, layout.footer);
+        mora_launcher_paint_footer(layout.footer);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        RECT area;
+
+        if (IntersectRect(&area, &dirty[i], &client)) {
+            mora_canvas_present(&g.canvas, g.popup, &area);
         }
     }
 }
@@ -1504,9 +1784,14 @@ void mora_launcher_dispose(void)
     }
 
     mora_launcher_free_catalog(&g.catalog);
+    mora_launcher_names_reset();
     free(g.hits);
     free(g.open);
-    free(g.window_icon_pixels);
+    free(g.open_ranks);
+    for (size_t i = 0; i < g.window_icon_count; ++i) {
+        free(g.window_icons[i].pixels);
+    }
+    free(g.window_icons);
     free(g.matches);
 
     if (g.com_initialized) {

@@ -4,6 +4,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_MSC_VER)
+#define MORA_INLINE __forceinline
+#else
+#define MORA_INLINE inline
+#endif
+
+static MORA_INLINE unsigned mora_div255(unsigned value)
+{
+    return (value + 1 + (value >> 8)) >> 8;
+}
+
+static MORA_INLINE unsigned mora_round255(unsigned value)
+{
+    return mora_div255(value + 127);
+}
+
 static BOOL mora_canvas_surface(HDC* dc, HBITMAP* bitmap, HGDIOBJ* old, UINT32** pixels, int width, int height)
 {
     BITMAPINFO info = { .bmiHeader = {
@@ -65,16 +81,16 @@ BOOL mora_canvas_resize(mora_canvas_t* canvas, int width, int height)
     return TRUE;
 }
 
-static UINT32 mora_premultiply(COLORREF color, unsigned alpha)
+static MORA_INLINE UINT32 mora_premultiply(COLORREF color, unsigned alpha)
 {
-    unsigned red = GetRValue(color) * alpha / 255;
-    unsigned green = GetGValue(color) * alpha / 255;
-    unsigned blue = GetBValue(color) * alpha / 255;
+    unsigned red = mora_div255(GetRValue(color) * alpha);
+    unsigned green = mora_div255(GetGValue(color) * alpha);
+    unsigned blue = mora_div255(GetBValue(color) * alpha);
 
     return alpha << 24 | red << 16 | green << 8 | blue;
 }
 
-static void mora_blend(UINT32* target, UINT32 source)
+static MORA_INLINE void mora_blend(UINT32* target, UINT32 source)
 {
     unsigned alpha = source >> 24;
 
@@ -88,13 +104,42 @@ static void mora_blend(UINT32* target, UINT32 source)
 
     unsigned keep = 255 - alpha;
     UINT32 old = *target;
-    unsigned red = min(((source >> 16) & 0xff) + ((((old >> 16) & 0xff) * keep + 127) / 255), 255u);
-    unsigned green = min(((source >> 8) & 0xff) + ((((old >> 8) & 0xff) * keep + 127) / 255), 255u);
-    unsigned blue = min((source & 0xff) + (((old & 0xff) * keep + 127) / 255), 255u);
-
-    unsigned covered = alpha + ((old >> 24) * keep + 127) / 255;
+    unsigned red = min(((source >> 16) & 0xff) + mora_round255(((old >> 16) & 0xff) * keep), 255u);
+    unsigned green = min(((source >> 8) & 0xff) + mora_round255(((old >> 8) & 0xff) * keep), 255u);
+    unsigned blue = min((source & 0xff) + mora_round255((old & 0xff) * keep), 255u);
+    unsigned covered = min(alpha + mora_round255((old >> 24) * keep), 255u);
 
     *target = covered << 24 | red << 16 | green << 8 | blue;
+}
+
+static void mora_fill_span(UINT32* row, int left, int right, UINT32 source)
+{
+    unsigned alpha = source >> 24;
+
+    if (alpha == 255) {
+        for (int x = left; x < right; ++x) {
+            row[x] = source;
+        }
+        return;
+    }
+    if (!source) {
+        return;
+    }
+
+    unsigned keep = 255 - alpha;
+    unsigned red = (source >> 16) & 0xff;
+    unsigned green = (source >> 8) & 0xff;
+    unsigned blue = source & 0xff;
+
+    for (int x = left; x < right; ++x) {
+        UINT32 old = row[x];
+        unsigned r = min(red + mora_round255(((old >> 16) & 0xff) * keep), 255u);
+        unsigned g = min(green + mora_round255(((old >> 8) & 0xff) * keep), 255u);
+        unsigned b = min(blue + mora_round255((old & 0xff) * keep), 255u);
+        unsigned covered = min(alpha + mora_round255((old >> 24) * keep), 255u);
+
+        row[x] = covered << 24 | r << 16 | g << 8 | b;
+    }
 }
 
 static BOOL mora_canvas_bound(const mora_canvas_t* canvas, RECT* rect)
@@ -162,12 +207,35 @@ void mora_canvas_fill(mora_canvas_t* canvas, RECT rect, int radius, COLORREF col
         return;
     }
 
-    radius = min(radius, min(rect.right - rect.left, rect.bottom - rect.top) / 2);
+    radius = max(0, min(radius, min(rect.right - rect.left, rect.bottom - rect.top) / 2));
+    UINT32 solid = mora_premultiply(color, alpha);
+    float top_edge = (float)rect.top + (float)radius;
+    float bottom_edge = (float)rect.bottom - (float)radius;
+    int full_left = rect.left + radius;
+    int full_right = rect.right - radius;
     for (int y = area.top; y < area.bottom; ++y) {
         UINT32* row = canvas->pixels + (size_t)y * canvas->width;
+        float py = y + 0.5f;
+        float dy = max(max(top_edge - py, py - bottom_edge), 0.0f);
 
-        for (int x = area.left; x < area.right; ++x) {
-            float coverage = radius ? mora_corner_coverage(x + 0.5f, y + 0.5f, rect, (float)radius) : 1.0f;
+        if (!radius || dy == 0.0f) {
+            mora_fill_span(row, area.left, area.right, solid);
+            continue;
+        }
+
+        int left_end = min(area.right, max(area.left, full_left));
+        int right_start = min(area.right, max(area.left, full_right));
+
+        for (int x = area.left; x < left_end; ++x) {
+            float coverage = mora_corner_coverage(x + 0.5f, py, rect, (float)radius);
+
+            if (coverage > 0.0f) {
+                mora_blend(row + x, mora_premultiply(color, (unsigned)(alpha * coverage + 0.5f)));
+            }
+        }
+        mora_fill_span(row, left_end, right_start, solid);
+        for (int x = right_start; x < area.right; ++x) {
+            float coverage = mora_corner_coverage(x + 0.5f, py, rect, (float)radius);
 
             if (coverage > 0.0f) {
                 mora_blend(row + x, mora_premultiply(color, (unsigned)(alpha * coverage + 0.5f)));
@@ -210,10 +278,20 @@ void mora_canvas_text(mora_canvas_t* canvas, HFONT font, const wchar_t* text, in
         UINT32* row = canvas->pixels + (size_t)y * canvas->width;
 
         for (int x = area.left; x < area.right; ++x) {
-            unsigned coverage = max(max(mask[x] & 0xff, mask[x] >> 8 & 0xff), mask[x] >> 16 & 0xff);
+            UINT32 sample = mask[x];
+
+            if (!sample) {
+                continue;
+            }
+
+            unsigned coverage = max(max(sample & 0xff, (sample >> 8) & 0xff), (sample >> 16) & 0xff);
 
             if (coverage) {
-                mora_blend(row + x, mora_premultiply(color, coverage * alpha / 255));
+                unsigned a = alpha == 255 ? coverage : mora_div255(coverage * alpha);
+
+                if (a) {
+                    mora_blend(row + x, mora_premultiply(color, a));
+                }
             }
         }
     }
@@ -284,7 +362,11 @@ void mora_canvas_blit(mora_canvas_t* canvas, const UINT32* pixels, int left, int
         UINT32* row = canvas->pixels + (size_t)y * canvas->width + area.left;
 
         for (int x = 0; x < area.right - area.left; ++x) {
-            mora_blend(row + x, source[x]);
+            UINT32 sample = source[x];
+
+            if (sample) {
+                mora_blend(row + x, sample);
+            }
         }
     }
 }

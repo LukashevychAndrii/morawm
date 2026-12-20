@@ -264,6 +264,24 @@ static void test_scrolling_keeps_the_selection_visible(void)
     TEST_ASSERT_FALSE(IsRectEmpty(&row));
 }
 
+static void test_hover_marks_only_the_changed_rows(void)
+{
+    track_open_windows();
+    mora_launcher_redraw(); /* Consume the filter redraw first. */
+    g.selected = 0;
+    mora_launcher_select(2);
+
+    mora_launcher_layout_t layout = mora_launcher_layout();
+
+    TEST_ASSERT_EQUAL_INT(2, (int)g.dirty_count);
+    for (size_t i = 0; i < g.dirty_count; ++i) {
+        TEST_ASSERT_TRUE(g.dirty[i].top >= layout.list.top);
+        TEST_ASSERT_TRUE(g.dirty[i].bottom <= layout.list.bottom);
+        TEST_ASSERT_EQUAL_INT(layout.row, g.dirty[i].bottom - g.dirty[i].top);
+    }
+    mora_launcher_redraw();
+}
+
 static void test_highlight_and_text_never_thin_the_panel(void)
 {
     track_open_windows();
@@ -336,6 +354,7 @@ int main(void)
     RUN_TEST(test_open_windows_come_first_in_workspace_order);
     RUN_TEST(test_heading_between_groups_is_skipped);
     RUN_TEST(test_scrolling_keeps_the_selection_visible);
+    RUN_TEST(test_hover_marks_only_the_changed_rows);
     RUN_TEST(test_highlight_and_text_never_thin_the_panel);
     RUN_TEST(test_fallback_hotkey_is_registered_after_primary_is_refused);
     RUN_TEST(test_web_links_are_recognised);
