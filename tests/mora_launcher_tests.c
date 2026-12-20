@@ -268,18 +268,51 @@ static void test_hover_marks_only_the_changed_rows(void)
 {
     track_open_windows();
     mora_launcher_redraw(); /* Consume the filter redraw first. */
-    g.selected = 0;
     mora_launcher_select(2);
 
+    RECT dirty[MORA_LAUNCHER_DIRTY_MAX];
+    size_t count = g.dirty_count;
+    RECT client;
+    memcpy(dirty, g.dirty, count * sizeof(dirty[0]));
+    GetClientRect(g.popup, &client);
     mora_launcher_layout_t layout = mora_launcher_layout();
 
-    TEST_ASSERT_EQUAL_INT(2, (int)g.dirty_count);
-    for (size_t i = 0; i < g.dirty_count; ++i) {
-        TEST_ASSERT_TRUE(g.dirty[i].top >= layout.list.top);
-        TEST_ASSERT_TRUE(g.dirty[i].bottom <= layout.list.bottom);
-        TEST_ASSERT_EQUAL_INT(layout.row, g.dirty[i].bottom - g.dirty[i].top);
+    TEST_ASSERT_FALSE(mora_launcher_add_selection_dirty(dirty, &count, client, &layout));
+    TEST_ASSERT_EQUAL_INT(2, (int)count);
+    for (size_t i = 0; i < count; ++i) {
+        TEST_ASSERT_TRUE(dirty[i].top >= layout.list.top);
+        TEST_ASSERT_TRUE(dirty[i].bottom <= layout.list.bottom);
+        TEST_ASSERT_EQUAL_INT(layout.row, dirty[i].bottom - dirty[i].top);
     }
     mora_launcher_redraw();
+}
+
+static void test_fast_hover_skips_intermediate_rows(void)
+{
+    track_open_windows();
+    mora_launcher_redraw();
+    mora_launcher_select(1);
+    mora_launcher_select(2);
+    mora_launcher_select(1);
+    mora_launcher_select(2);
+
+    RECT dirty[MORA_LAUNCHER_DIRTY_MAX];
+    size_t count = g.dirty_count;
+    RECT client;
+    memcpy(dirty, g.dirty, count * sizeof(dirty[0]));
+    GetClientRect(g.popup, &client);
+    mora_launcher_layout_t layout = mora_launcher_layout();
+
+    TEST_ASSERT_FALSE(mora_launcher_add_selection_dirty(dirty, &count, client, &layout));
+    TEST_ASSERT_EQUAL_INT(2, (int)count);
+    for (size_t i = 0; i < count; ++i) {
+        int item = i ? 2 : 0;
+
+        TEST_ASSERT_EQUAL_INT(layout.list.top + (int)mora_launcher_line_of(item) * layout.row,
+            dirty[i].top);
+    }
+    mora_launcher_redraw();
+    TEST_ASSERT_EQUAL_INT(2, g.painted_selected);
 }
 
 static void test_highlight_and_text_never_thin_the_panel(void)
@@ -355,6 +388,7 @@ int main(void)
     RUN_TEST(test_heading_between_groups_is_skipped);
     RUN_TEST(test_scrolling_keeps_the_selection_visible);
     RUN_TEST(test_hover_marks_only_the_changed_rows);
+    RUN_TEST(test_fast_hover_skips_intermediate_rows);
     RUN_TEST(test_highlight_and_text_never_thin_the_panel);
     RUN_TEST(test_fallback_hotkey_is_registered_after_primary_is_refused);
     RUN_TEST(test_web_links_are_recognised);

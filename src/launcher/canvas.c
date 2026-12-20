@@ -349,16 +349,16 @@ UINT32* mora_canvas_render_icon(mora_canvas_t* canvas, HICON icon, int size)
     return pixels;
 }
 
-void mora_canvas_blit(mora_canvas_t* canvas, const UINT32* pixels, int left, int top, int size)
+void mora_canvas_blit_rect(mora_canvas_t* canvas, const UINT32* pixels, int left, int top, int width, int height)
 {
-    RECT area = { left, top, left + size, top + size };
+    RECT area = { left, top, left + width, top + height };
 
-    if (!pixels || !mora_canvas_bound(canvas, &area)) {
+    if (!pixels || width <= 0 || height <= 0 || !mora_canvas_bound(canvas, &area)) {
         return;
     }
 
     for (int y = area.top; y < area.bottom; ++y) {
-        const UINT32* source = pixels + (size_t)(y - top) * size + (area.left - left);
+        const UINT32* source = pixels + (size_t)(y - top) * width + (area.left - left);
         UINT32* row = canvas->pixels + (size_t)y * canvas->width + area.left;
 
         for (int x = 0; x < area.right - area.left; ++x) {
@@ -368,6 +368,52 @@ void mora_canvas_blit(mora_canvas_t* canvas, const UINT32* pixels, int left, int
                 mora_blend(row + x, sample);
             }
         }
+    }
+}
+
+void mora_canvas_blit(mora_canvas_t* canvas, const UINT32* pixels, int left, int top, int size)
+{
+    mora_canvas_blit_rect(canvas, pixels, left, top, size, size);
+}
+
+void mora_pixels_blend(UINT32* target, const UINT32* source, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        UINT32 sample = source[i];
+
+        if (sample) {
+            mora_blend(target + i, sample);
+        }
+    }
+}
+
+void mora_canvas_copy_rect(mora_canvas_t* canvas, const UINT32* pixels, int left, int top, int width, int height)
+{
+    RECT area = { left, top, left + width, top + height };
+
+    if (!pixels || width <= 0 || height <= 0 || !mora_canvas_bound(canvas, &area)) {
+        return;
+    }
+
+    for (int y = area.top; y < area.bottom; ++y) {
+        memcpy(canvas->pixels + (size_t)y * canvas->width + area.left,
+            pixels + (size_t)(y - top) * width + (area.left - left),
+            (size_t)(area.right - area.left) * sizeof(UINT32));
+    }
+}
+
+void mora_canvas_read_rect(const mora_canvas_t* canvas, UINT32* pixels, int left, int top, int width, int height)
+{
+    RECT area = { left, top, left + width, top + height };
+
+    if (!canvas->pixels || !pixels || width <= 0 || height <= 0 || !mora_canvas_bound(canvas, &area)) {
+        return;
+    }
+
+    for (int y = area.top; y < area.bottom; ++y) {
+        memcpy(pixels + (size_t)(y - top) * width + (area.left - left),
+            canvas->pixels + (size_t)y * canvas->width + area.left,
+            (size_t)(area.right - area.left) * sizeof(UINT32));
     }
 }
 
@@ -383,6 +429,28 @@ void mora_canvas_present(const mora_canvas_t* canvas, HWND hwnd, const RECT* dir
 
     BitBlt(dc, area.left, area.top, area.right - area.left, area.bottom - area.top,
         canvas->dc, area.left, area.top, SRCCOPY);
+    GdiFlush();
+    ReleaseDC(hwnd, dc);
+}
+
+void mora_canvas_present_many(const mora_canvas_t* canvas, HWND hwnd, const RECT* rects, size_t count)
+{
+    RECT whole = { 0, 0, canvas->width, canvas->height };
+
+    if (!canvas->pixels || !rects || !count) {
+        return;
+    }
+
+    HDC dc = GetDC(hwnd);
+
+    for (size_t i = 0; i < count; ++i) {
+        RECT area;
+
+        if (IntersectRect(&area, &whole, &rects[i])) {
+            BitBlt(dc, area.left, area.top, area.right - area.left, area.bottom - area.top,
+                canvas->dc, area.left, area.top, SRCCOPY);
+        }
+    }
     GdiFlush();
     ReleaseDC(hwnd, dc);
 }

@@ -44,6 +44,7 @@
 #define WM_MORA_LAUNCHER_WARM (WM_APP + 4)
 #define MORA_LAUNCHER_WARM_BUDGET_MS 4
 #define MORA_LAUNCHER_DIRTY_MAX 12
+#define MORA_LAUNCHER_OVERLAY_ROWS 32
 
 static const wchar_t MORA_LAUNCHER_CLASS[] = L"MoraWM.Launcher";
 
@@ -115,6 +116,16 @@ static struct {
     int mark_size;
     UINT dpi;
     mora_canvas_t canvas;
+    mora_canvas_t row_canvas;
+    UINT32* row_normal[MORA_LAUNCHER_OVERLAY_ROWS];
+    UINT32* row_selected[MORA_LAUNCHER_OVERLAY_ROWS];
+    BOOL row_overlay_valid[MORA_LAUNCHER_OVERLAY_ROWS];
+    UINT32* row_overlay_scratch;
+    UINT32* row_selected_bg;
+    int row_overlay_width, row_overlay_height;
+    UINT32* footer_cache[3];
+    BOOL footer_cache_valid[3];
+    int footer_cache_width, footer_cache_height;
 
     mora_launcher_catalog_t catalog, pending;
     HANDLE worker;
@@ -147,9 +158,12 @@ static struct {
     RECT dirty[MORA_LAUNCHER_DIRTY_MAX];
     size_t dirty_count;
     BOOL redraw_posted;
+    int painted_selected;
+    size_t painted_top;
+    BOOL painted_valid;
     POINT mouse;
     BOOL caret_visible, launch_failed, launching, composing, com_initialized;
-} g = { .selected = -1 };
+} g = { .selected = -1, .painted_selected = -1 };
 
 static int mora_launcher_scale(int value)
 {
@@ -214,6 +228,49 @@ static int mora_launcher_item_at(size_t line)
 
 static void mora_launcher_redraw(void);
 
+static void mora_launcher_request_redraw(void)
+{
+    if (!g.redraw_posted && g.popup) {
+        g.redraw_posted = PostMessageW(g.popup, WM_MORA_LAUNCHER_REDRAW, 0, 0);
+    }
+}
+
+static void mora_launcher_dirty_add(RECT* dirty, size_t* count, RECT area, RECT client)
+{
+    if (EqualRect(&area, &client)) {
+        dirty[0] = client;
+        *count = 1;
+        return;
+    }
+
+    BOOL merged;
+
+    do {
+        merged = FALSE;
+        for (size_t i = 0; i < *count; ++i) {
+            RECT overlap;
+
+            if (IntersectRect(&overlap, &dirty[i], &area)) {
+                UnionRect(&area, &dirty[i], &area);
+                memmove(&dirty[i], &dirty[i + 1], (*count - i - 1) * sizeof(dirty[0]));
+                --*count;
+                merged = TRUE;
+                break;
+            }
+        }
+    } while (merged);
+
+    if (EqualRect(&area, &client)) {
+        dirty[0] = client;
+        *count = 1;
+    } else if (*count < MORA_LAUNCHER_DIRTY_MAX) {
+        dirty[(*count)++] = area;
+    } else {
+        dirty[0] = client;
+        *count = 1;
+    }
+}
+
 /* WM_PAINT is starved by mouse input; posting a redraw runs first. */
 static void mora_launcher_invalidate(const RECT* rect)
 {
@@ -233,59 +290,31 @@ static void mora_launcher_invalidate(const RECT* rect)
         return;
     }
 
-    if (EqualRect(&area, &client) ||
-        (g.dirty_count == 1 && EqualRect(&g.dirty[0], &client))) {
-        g.dirty_count = 1;
-        g.dirty[0] = client;
-    } else {
-        /* Separate rects keep distant-row hover repaints small. */
-        BOOL merged;
+    mora_launcher_dirty_add(g.dirty, &g.dirty_count, area, client);
+    if (g.dirty_count) {
+        mora_launcher_request_redraw();
+    }
+}
 
-        do {
-            merged = FALSE;
-            for (size_t i = 0; i < g.dirty_count; ++i) {
-                RECT overlap;
+static RECT mora_launcher_row_rect_in(const mora_launcher_layout_t* layout, int index)
+{
+    size_t line = index < 0 ? 0 : mora_launcher_line_of(index);
+    size_t visible = (size_t)max(1, (layout->list.bottom - layout->list.top) / layout->row);
 
-                if (IntersectRect(&overlap, &g.dirty[i], &area)) {
-                    UnionRect(&area, &g.dirty[i], &area);
-                    memmove(&g.dirty[i], &g.dirty[i + 1],
-                        (g.dirty_count - i - 1) * sizeof(g.dirty[0]));
-                    --g.dirty_count;
-                    merged = TRUE;
-                    break;
-                }
-            }
-        } while (merged);
-
-        if (EqualRect(&area, &client)) {
-            g.dirty_count = 1;
-            g.dirty[0] = client;
-        } else if (g.dirty_count < _countof(g.dirty)) {
-            g.dirty[g.dirty_count++] = area;
-        } else {
-            g.dirty_count = 1;
-            g.dirty[0] = client;
-        }
+    if (index < 0 || line < g.top || line - g.top >= visible) {
+        return (RECT){ 0 };
     }
 
-    if (!g.redraw_posted && g.dirty_count) {
-        g.redraw_posted = PostMessageW(g.popup, WM_MORA_LAUNCHER_REDRAW, 0, 0);
-    }
+    int top = layout->list.top + (int)(line - g.top) * layout->row;
+
+    return (RECT){ layout->list.left, top, layout->list.right, top + layout->row };
 }
 
 static RECT mora_launcher_row_rect(int index)
 {
     mora_launcher_layout_t layout = mora_launcher_layout();
 
-    size_t line = index < 0 ? 0 : mora_launcher_line_of(index);
-
-    if (index < 0 || line < g.top || line - g.top >= mora_launcher_visible_rows()) {
-        return (RECT){ 0 };
-    }
-
-    int top = layout.list.top + (int)(line - g.top) * layout.row;
-
-    return (RECT){ layout.list.left, top, layout.list.right, top + layout.row };
+    return mora_launcher_row_rect_in(&layout, index);
 }
 
 static int CALLBACK mora_launcher_font_found(const LOGFONTW* font, const TEXTMETRICW* metrics,
@@ -543,16 +572,7 @@ static void mora_launcher_select(int index)
     if (failed || g.top != previous_top) {
         mora_launcher_invalidate(NULL);
     } else if (g.selected != previous) {
-        RECT old_row = mora_launcher_row_rect(previous);
-        RECT new_row = mora_launcher_row_rect(g.selected);
-
-        mora_launcher_invalidate(&old_row);
-        mora_launcher_invalidate(&new_row);
-        if (previous < 0 || ((size_t)previous < g.open_hits) != ((size_t)g.selected < g.open_hits)) {
-            RECT footer = mora_launcher_layout().footer;
-
-            mora_launcher_invalidate(&footer); /* Its hint names the action. */
-        }
+        mora_launcher_request_redraw();
     }
 }
 
@@ -1185,9 +1205,9 @@ static const UINT32* mora_launcher_icon_pixels(int index, int size)
     return g.icon_pixels[index];
 }
 
-static void mora_launcher_draw_app_icon(int index, int left, int top, int size)
+static void mora_launcher_draw_app_icon(mora_canvas_t* canvas, int index, int left, int top, int size)
 {
-    mora_canvas_blit(&g.canvas, mora_launcher_icon_pixels(index, size), left, top, size);
+    mora_canvas_blit(canvas, mora_launcher_icon_pixels(index, size), left, top, size);
 }
 
 static UINT32* mora_launcher_window_icon(const mora_launcher_open_t* window, int size)
@@ -1229,7 +1249,8 @@ static UINT32* mora_launcher_window_icon(const mora_launcher_open_t* window, int
     return pixels;
 }
 
-static void mora_launcher_draw_window_icon(const mora_launcher_open_t* window, int left, int top, int size)
+static void mora_launcher_draw_window_icon(mora_canvas_t* canvas, const mora_launcher_open_t* window,
+    int left, int top, int size)
 {
     if (!window || size <= 0) {
         return;
@@ -1238,7 +1259,7 @@ static void mora_launcher_draw_window_icon(const mora_launcher_open_t* window, i
     UINT32* pixels = mora_launcher_window_icon(window, size);
 
     if (pixels) {
-        mora_canvas_blit(&g.canvas, pixels, left, top, size);
+        mora_canvas_blit(canvas, pixels, left, top, size);
     }
 }
 
@@ -1272,14 +1293,25 @@ static void mora_launcher_warm_icons(void)
     }
 }
 
+static void mora_launcher_text_on(mora_canvas_t* canvas, HFONT font, const wchar_t* text, RECT rect,
+    UINT flags, COLORREF color)
+{
+    mora_canvas_text(canvas, font, text, -1, rect, rect, DT_VCENTER | flags, color, 255);
+}
+
 static void mora_launcher_text(HFONT font, const wchar_t* text, RECT rect, UINT flags, COLORREF color)
 {
-    mora_canvas_text(&g.canvas, font, text, -1, rect, rect, DT_VCENTER | flags, color, 255);
+    mora_launcher_text_on(&g.canvas, font, text, rect, flags, color);
+}
+
+static int mora_launcher_width_on(mora_canvas_t* canvas, HFONT font, const wchar_t* text)
+{
+    return mora_canvas_text_width(canvas, font, text, -1);
 }
 
 static int mora_launcher_width(HFONT font, const wchar_t* text)
 {
-    return mora_canvas_text_width(&g.canvas, font, text, -1);
+    return mora_launcher_width_on(&g.canvas, font, text);
 }
 
 static void mora_launcher_paint_search(RECT area)
@@ -1321,7 +1353,7 @@ static void mora_launcher_paint_search(RECT area)
     }
 }
 
-static void mora_launcher_paint_workspace(RECT area, int index)
+static void mora_launcher_paint_workspace(mora_canvas_t* canvas, RECT area, int index)
 {
     const mora_launcher_open_t* window = g.hits[index].window;
     int chip = mora_launcher_scale(MORA_LAUNCHER_CHIP);
@@ -1337,20 +1369,20 @@ static void mora_launcher_paint_workspace(RECT area, int index)
         wchar_t number[] = { (wchar_t)(L'1' + window->workspace), L'\0' };
         RECT cap = { left, top, left + chip, top + chip };
 
-        mora_canvas_fill(&g.canvas, cap, mora_launcher_scale(6), MORA_WHITE, window->current ? 0xe6 : 0x18);
-        mora_launcher_text(g.small_font, number, cap, DT_CENTER, window->current ? MORA_PANEL : MORA_TEXT);
+        mora_canvas_fill(canvas, cap, mora_launcher_scale(6), MORA_WHITE, window->current ? 0xe6 : 0x18);
+        mora_launcher_text_on(canvas, g.small_font, number, cap, DT_CENTER, window->current ? MORA_PANEL : MORA_TEXT);
         if (!last) {
-            mora_canvas_fill(&g.canvas, (RECT){ x, top + chip + mora_launcher_scale(3), x + line, area.bottom },
+            mora_canvas_fill(canvas, (RECT){ x, top + chip + mora_launcher_scale(3), x + line, area.bottom },
                 0, MORA_WHITE, 0x30);
         }
         return;
     }
 
-    mora_canvas_fill(&g.canvas, (RECT){ x, area.top, x + line, last ? middle : area.bottom }, 0, MORA_WHITE, 0x30);
-    mora_canvas_fill(&g.canvas, (RECT){ last ? x : x + line, middle, left + chip, middle + line }, 0, MORA_WHITE, 0x30);
+    mora_canvas_fill(canvas, (RECT){ x, area.top, x + line, last ? middle : area.bottom }, 0, MORA_WHITE, 0x30);
+    mora_canvas_fill(canvas, (RECT){ last ? x : x + line, middle, left + chip, middle + line }, 0, MORA_WHITE, 0x30);
 }
 
-static void mora_launcher_paint_row(RECT area, int index, BOOL selected)
+static void mora_launcher_render_row(mora_canvas_t* canvas, RECT area, int index)
 {
     const mora_launcher_item_t* item = &g.hits[index];
     int pad = mora_launcher_scale(10);
@@ -1358,32 +1390,140 @@ static void mora_launcher_paint_row(RECT area, int index, BOOL selected)
     const wchar_t* kind = L"Application";
     const wchar_t* title = L"";
 
-    if (selected) {
-        mora_canvas_fill(&g.canvas, area, mora_launcher_scale(MORA_LAUNCHER_RADIUS), MORA_WHITE, 0x1c);
-    }
-
     if (item->kind == MORA_LAUNCHER_ITEM_WINDOW) {
         title = item->window->app;
         kind = L"";
-        mora_launcher_paint_workspace(area, index);
+        mora_launcher_paint_workspace(canvas, area, index);
         area.left += mora_launcher_scale(MORA_LAUNCHER_CHIP) + pad;
-        mora_launcher_draw_window_icon(item->window, area.left + pad,
+        mora_launcher_draw_window_icon(canvas, item->window, area.left + pad,
             area.top + (area.bottom - area.top - icon) / 2, icon);
     } else {
         title = item->app->name;
-        mora_launcher_draw_app_icon(item->app->icon, area.left + pad,
+        mora_launcher_draw_app_icon(canvas, item->app->icon, area.left + pad,
             area.top + (area.bottom - area.top - icon) / 2, icon);
     }
 
-    RECT label = { area.right - pad - mora_launcher_width(g.row_font, kind), area.top, area.right - pad, area.bottom };
+    RECT label = { area.right - pad - mora_launcher_width_on(canvas, g.row_font, kind), area.top,
+        area.right - pad, area.bottom };
     RECT name = { area.left + 2 * pad + icon, area.top, label.left - pad, area.bottom };
 
-    mora_launcher_text(g.row_font, title, name, DT_END_ELLIPSIS, MORA_TEXT);
+    mora_launcher_text_on(canvas, g.row_font, title, name, DT_END_ELLIPSIS, MORA_TEXT);
     if (item->window && wcscmp(item->window->app, item->window->title) != 0) {
-        name.left += mora_launcher_width(g.row_font, title) + pad;
-        mora_launcher_text(g.row_font, item->window->title, name, DT_END_ELLIPSIS, MORA_MUTED);
+        name.left += mora_launcher_width_on(canvas, g.row_font, title) + pad;
+        mora_launcher_text_on(canvas, g.row_font, item->window->title, name, DT_END_ELLIPSIS, MORA_MUTED);
     }
-    mora_launcher_text(g.row_font, kind, label, 0, MORA_MUTED);
+    mora_launcher_text_on(canvas, g.row_font, kind, label, 0, MORA_MUTED);
+}
+
+static void mora_launcher_overlays_invalidate(void)
+{
+    for (size_t i = 0; i < _countof(g.row_overlay_valid); ++i) {
+        g.row_overlay_valid[i] = FALSE;
+    }
+}
+
+static void mora_launcher_overlays_free(void)
+{
+    for (size_t i = 0; i < _countof(g.row_normal); ++i) {
+        free(g.row_normal[i]);
+        free(g.row_selected[i]);
+        g.row_normal[i] = NULL;
+        g.row_selected[i] = NULL;
+    }
+    free(g.row_overlay_scratch);
+    free(g.row_selected_bg);
+    g.row_overlay_scratch = NULL;
+    g.row_selected_bg = NULL;
+}
+
+static BOOL mora_launcher_overlays_prepare(int width, int height)
+{
+    if (g.row_overlay_width == width && g.row_overlay_height == height) {
+        return g.row_canvas.pixels && g.row_overlay_scratch && g.row_selected_bg;
+    }
+
+    mora_launcher_overlays_free();
+    mora_launcher_overlays_invalidate();
+    g.row_overlay_width = width;
+    g.row_overlay_height = height;
+
+    size_t bytes = (size_t)width * (size_t)height * sizeof(UINT32);
+
+    if (!width || !height || width > 0x7fff || height > 0x7fff ||
+        !mora_canvas_resize(&g.row_canvas, width, height)) {
+        return FALSE;
+    }
+    g.row_overlay_scratch = malloc(bytes);
+    g.row_selected_bg = malloc(bytes);
+    if (!g.row_overlay_scratch || !g.row_selected_bg) {
+        mora_launcher_overlays_free();
+
+        return FALSE;
+    }
+
+    mora_canvas_clear(&g.row_canvas, MORA_PANEL, 255);
+    mora_canvas_fill(&g.row_canvas, (RECT){ 0, 0, width, height },
+        mora_launcher_scale(MORA_LAUNCHER_RADIUS), MORA_WHITE, 0x1c);
+    memcpy(g.row_selected_bg, g.row_canvas.pixels, bytes);
+
+    return TRUE;
+}
+
+/* Rows are rendered once; hover just copies the opaque pixels. */
+static const UINT32* mora_launcher_row_image(size_t slot, int index, int width, int height, BOOL selected)
+{
+    if (slot >= _countof(g.row_normal) || !mora_launcher_overlays_prepare(width, height)) {
+        return NULL;
+    }
+    if (!g.row_overlay_valid[slot]) {
+        size_t bytes = (size_t)width * (size_t)height * sizeof(UINT32);
+
+        if (!g.row_normal[slot]) {
+            g.row_normal[slot] = malloc(bytes);
+        }
+        if (!g.row_selected[slot]) {
+            g.row_selected[slot] = malloc(bytes);
+        }
+        if (!g.row_normal[slot] || !g.row_selected[slot]) {
+            return NULL;
+        }
+        memset(g.row_canvas.pixels, 0, bytes);
+        mora_launcher_render_row(&g.row_canvas, (RECT){ 0, 0, width, height }, index);
+        memcpy(g.row_overlay_scratch, g.row_canvas.pixels, bytes);
+
+        UINT32 panel = 0xff000000u | (UINT32)GetRValue(MORA_PANEL) << 16 |
+            (UINT32)GetGValue(MORA_PANEL) << 8 | GetBValue(MORA_PANEL);
+        size_t count = (size_t)width * (size_t)height;
+
+        for (size_t i = 0; i < count; ++i) {
+            g.row_normal[slot][i] = panel;
+        }
+        mora_pixels_blend(g.row_normal[slot], g.row_overlay_scratch, count);
+        memcpy(g.row_selected[slot], g.row_selected_bg, bytes);
+        mora_pixels_blend(g.row_selected[slot], g.row_overlay_scratch, count);
+        g.row_overlay_valid[slot] = TRUE;
+    }
+
+    return selected ? g.row_selected[slot] : g.row_normal[slot];
+}
+
+static void mora_launcher_paint_row(RECT area, int index, BOOL selected, size_t slot)
+{
+    int width = area.right - area.left;
+    int height = area.bottom - area.top;
+    const UINT32* image = mora_launcher_row_image(slot, index, width, height, selected);
+
+    if (image) {
+        mora_canvas_copy_rect(&g.canvas, image, area.left, area.top, width, height);
+
+        return;
+    }
+
+    mora_canvas_restore(&g.canvas, area);
+    if (selected) {
+        mora_canvas_fill(&g.canvas, area, mora_launcher_scale(MORA_LAUNCHER_RADIUS), MORA_WHITE, 0x1c);
+    }
+    mora_launcher_render_row(&g.canvas, area, index);
 }
 
 static void mora_launcher_paint_heading(RECT area)
@@ -1435,6 +1575,9 @@ static void mora_launcher_paint_list(const mora_launcher_layout_t* layout, const
     RECT section = layout->section;
     BOOL full = !dirty || !dirty_count;
 
+    if (full) {
+        mora_launcher_overlays_invalidate();
+    }
     if (full || mora_launcher_touches_any(dirty, dirty_count, section)) {
         if (!full) {
             mora_canvas_restore(&g.canvas, section);
@@ -1461,16 +1604,15 @@ static void mora_launcher_paint_list(const mora_launcher_layout_t* layout, const
         if (!full && !mora_launcher_touches_any(dirty, dirty_count, row)) {
             continue;
         }
-        if (!full) {
-            mora_canvas_restore(&g.canvas, row);
-        }
-
         int item = mora_launcher_item_at(line);
 
         if (item < 0) {
+            if (!full) {
+                mora_canvas_restore(&g.canvas, row);
+            }
             mora_launcher_paint_heading(row);
         } else {
-            mora_launcher_paint_row(row, item, item == g.selected);
+            mora_launcher_paint_row(row, item, item == g.selected, line - g.top);
         }
     }
 }
@@ -1492,7 +1634,42 @@ static int mora_launcher_paint_hint(RECT footer, int right, const wchar_t* label
     return cap.left - pad - label_width;
 }
 
-static void mora_launcher_paint_footer(RECT footer)
+static int mora_launcher_footer_action(void)
+{
+    if (!g.hit_count) {
+        return 0;
+    }
+
+    const mora_launcher_item_t* selected = mora_launcher_selected_item();
+
+    return selected && selected->kind == MORA_LAUNCHER_ITEM_WINDOW ? 1 : 2;
+}
+
+static void mora_launcher_footer_invalidate(void)
+{
+    for (size_t i = 0; i < _countof(g.footer_cache_valid); ++i) {
+        g.footer_cache_valid[i] = FALSE;
+    }
+}
+
+static BOOL mora_launcher_footer_prepare(int width, int height)
+{
+    if (g.footer_cache_width == width && g.footer_cache_height == height) {
+        return TRUE;
+    }
+
+    for (size_t i = 0; i < _countof(g.footer_cache); ++i) {
+        free(g.footer_cache[i]);
+        g.footer_cache[i] = NULL;
+        g.footer_cache_valid[i] = FALSE;
+    }
+    g.footer_cache_width = width;
+    g.footer_cache_height = height;
+
+    return width > 0 && height > 0;
+}
+
+static void mora_launcher_render_footer(RECT footer, int action)
 {
     int pad = mora_launcher_scale(14);
     int mark = mora_launcher_scale(MORA_LAUNCHER_MARK);
@@ -1503,12 +1680,10 @@ static void mora_launcher_paint_footer(RECT footer)
 
     mora_canvas_fill(&g.canvas, (RECT){ divider, footer.top + mora_launcher_scale(13), divider + 1,
         footer.bottom - mora_launcher_scale(13) }, 0, MORA_WHITE, 0x28);
-    if (g.hit_count) {
-        const mora_launcher_item_t* selected = mora_launcher_selected_item();
-        const wchar_t* action = selected && selected->kind == MORA_LAUNCHER_ITEM_WINDOW
-            ? L"Switch Window" : L"Open Application";
+    if (action > 0) {
+        const wchar_t* label = action == 1 ? L"Switch Window" : L"Open Application";
 
-        right = mora_launcher_paint_hint(footer, divider - pad, action, L"\x21B5");
+        right = mora_launcher_paint_hint(footer, divider - pad, label, L"\x21B5");
     }
 
     if (g.launch_failed) {
@@ -1526,6 +1701,37 @@ static void mora_launcher_paint_footer(RECT footer)
     }
     mora_launcher_text(g.small_font, summary, (RECT){ pad + mark + mora_launcher_scale(8), footer.top,
         max(pad, right - pad), footer.bottom }, DT_END_ELLIPSIS, g.launch_failed ? MORA_ERROR : MORA_MUTED);
+}
+
+static void mora_launcher_paint_footer(RECT footer, int action, BOOL full)
+{
+    int width = footer.right - footer.left;
+    int height = footer.bottom - footer.top;
+
+    if (mora_launcher_footer_prepare(width, height)) {
+        if (!g.footer_cache[action]) {
+            g.footer_cache[action] = malloc((size_t)width * (size_t)height * sizeof(UINT32));
+        }
+        if (g.footer_cache[action]) {
+            if (!g.footer_cache_valid[action]) {
+                if (!full) {
+                    mora_canvas_restore(&g.canvas, footer);
+                }
+                mora_launcher_render_footer(footer, action);
+                mora_canvas_read_rect(&g.canvas, g.footer_cache[action], footer.left, footer.top, width, height);
+                g.footer_cache_valid[action] = TRUE;
+            } else {
+                mora_canvas_copy_rect(&g.canvas, g.footer_cache[action], footer.left, footer.top, width, height);
+            }
+
+            return;
+        }
+    }
+
+    if (!full) {
+        mora_canvas_restore(&g.canvas, footer);
+    }
+    mora_launcher_render_footer(footer, action);
 }
 
 static void mora_launcher_paint_backdrop(const mora_launcher_layout_t* layout)
@@ -1546,6 +1752,41 @@ static void mora_launcher_paint_backdrop(const mora_launcher_layout_t* layout)
     }
 }
 
+static BOOL mora_launcher_add_selection_dirty(RECT* dirty, size_t* count, RECT client,
+    const mora_launcher_layout_t* layout)
+{
+    if (!g.painted_valid) {
+        return FALSE;
+    }
+    if (g.painted_top != g.top) {
+        return TRUE;
+    }
+    if (g.painted_selected == g.selected) {
+        return FALSE;
+    }
+
+    if (g.painted_selected >= 0) {
+        RECT row = mora_launcher_row_rect_in(layout, g.painted_selected);
+
+        if (!IsRectEmpty(&row)) {
+            mora_launcher_dirty_add(dirty, count, row, client);
+        }
+    }
+    if (g.selected >= 0) {
+        RECT row = mora_launcher_row_rect_in(layout, g.selected);
+
+        if (!IsRectEmpty(&row)) {
+            mora_launcher_dirty_add(dirty, count, row, client);
+        }
+    }
+    if (g.painted_selected < 0 ||
+        ((size_t)g.painted_selected < g.open_hits) != ((size_t)g.selected < g.open_hits)) {
+        mora_launcher_dirty_add(dirty, count, layout->footer, client);
+    }
+
+    return FALSE;
+}
+
 static void mora_launcher_redraw(void)
 {
     RECT client;
@@ -1556,10 +1797,7 @@ static void mora_launcher_redraw(void)
     g.dirty_count = 0;
     g.redraw_posted = FALSE;
     GetClientRect(g.popup, &client);
-    if (!count || IsRectEmpty(&client)) {
-        return;
-    }
-    if (!mora_canvas_resize(&g.canvas, client.right, client.bottom)) {
+    if (IsRectEmpty(&client)) {
         return;
     }
 
@@ -1571,6 +1809,22 @@ static void mora_launcher_redraw(void)
             full = TRUE;
         }
     }
+    if (!full && mora_launcher_add_selection_dirty(dirty, &count, client, &layout)) {
+        full = TRUE;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (EqualRect(&dirty[i], &client)) {
+            full = TRUE;
+        }
+    }
+    if (!full && !count) {
+        return;
+    }
+    if (!mora_canvas_resize(&g.canvas, client.right, client.bottom)) {
+        g.painted_valid = FALSE;
+        return;
+    }
+
     if (!g.canvas.saved || g.backdrop_dpi != g.dpi) {
         mora_launcher_paint_backdrop(&layout);
         mora_canvas_save(&g.canvas);
@@ -1580,30 +1834,29 @@ static void mora_launcher_redraw(void)
         mora_canvas_restore(&g.canvas, client);
     }
 
+    int action = mora_launcher_footer_action();
+
     if (full) {
+        mora_launcher_footer_invalidate();
         mora_launcher_paint_search(layout.search);
         mora_launcher_paint_list(&layout, NULL, 0);
-        mora_launcher_paint_footer(layout.footer);
+        mora_launcher_paint_footer(layout.footer, action, TRUE);
         mora_canvas_present(&g.canvas, g.popup, NULL);
-        return;
-    }
-
-    if (mora_launcher_touches_any(dirty, count, layout.search)) {
-        mora_canvas_restore(&g.canvas, layout.search);
-        mora_launcher_paint_search(layout.search);
-    }
-    mora_launcher_paint_list(&layout, dirty, count);
-    if (mora_launcher_touches_any(dirty, count, layout.footer)) {
-        mora_canvas_restore(&g.canvas, layout.footer);
-        mora_launcher_paint_footer(layout.footer);
-    }
-    for (size_t i = 0; i < count; ++i) {
-        RECT area;
-
-        if (IntersectRect(&area, &dirty[i], &client)) {
-            mora_canvas_present(&g.canvas, g.popup, &area);
+    } else {
+        if (mora_launcher_touches_any(dirty, count, layout.search)) {
+            mora_canvas_restore(&g.canvas, layout.search);
+            mora_launcher_paint_search(layout.search);
         }
+        mora_launcher_paint_list(&layout, dirty, count);
+        if (mora_launcher_touches_any(dirty, count, layout.footer)) {
+            mora_launcher_paint_footer(layout.footer, action, FALSE);
+        }
+        mora_canvas_present_many(&g.canvas, g.popup, dirty, count);
     }
+
+    g.painted_selected = g.selected;
+    g.painted_top = g.top;
+    g.painted_valid = TRUE;
 }
 
 static BOOL mora_launcher_create_search(HWND hwnd, HINSTANCE instance)
@@ -1772,7 +2025,17 @@ void mora_launcher_dispose(void)
         DeleteObject(fonts[i]);
     }
     free(g.mark_pixels);
+    for (size_t i = 0; i < _countof(g.row_normal); ++i) {
+        free(g.row_normal[i]);
+        free(g.row_selected[i]);
+    }
+    free(g.row_overlay_scratch);
+    free(g.row_selected_bg);
+    for (size_t i = 0; i < _countof(g.footer_cache); ++i) {
+        free(g.footer_cache[i]);
+    }
     mora_canvas_free(&g.canvas);
+    mora_canvas_free(&g.row_canvas);
     mora_launcher_free_icons();
 
     /* Shell extensions can stall; leave an unfinished worker's private catalog alone. */
