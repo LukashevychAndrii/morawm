@@ -82,7 +82,15 @@ static size_t mora_count_layout_windows(mora_index_t workspace_index)
     return count;
 }
 
-static RECT mora_get_invisible_border(HWND hwnd)
+static BOOL mora_border_is_nonzero(RECT border)
+{
+    return border.left || border.top || border.right || border.bottom;
+}
+
+/* DWM briefly reports the window rect as its extended frame bounds after a
+ * move, which would look like a borderless window. Query raw and let callers
+ * keep the last known border. */
+static RECT mora_query_invisible_border(HWND hwnd)
 {
     RECT frame, visible;
 
@@ -106,6 +114,27 @@ static RECT mora_get_invisible_border(HWND hwnd)
     return border;
 }
 
+static RECT mora_get_invisible_border(tracked_window_t* window)
+{
+    UINT dpi = mora_dpi_of_window(window->hwnd);
+    mora_placement_t* placement = &window->placement;
+    RECT border = mora_query_invisible_border(window->hwnd);
+
+    if (mora_border_is_nonzero(border)) {
+        placement->border = border;
+        placement->border_dpi = dpi;
+        placement->border_known = TRUE;
+        return border;
+    }
+
+    if (placement->border_known && placement->border_dpi == dpi &&
+        mora_border_is_nonzero(placement->border)) {
+        return placement->border;
+    }
+
+    return border;
+}
+
 static void mora_shrink_centered(int* size, int* position, LONG cap)
 {
     if (cap > 0 && cap < *size) {
@@ -114,9 +143,8 @@ static void mora_shrink_centered(int* size, int* position, LONG cap)
     }
 }
 
-static mora_tile_pos_t mora_position_for_tile(HWND hwnd, RECT tile, SIZE maximum)
+static mora_tile_pos_t mora_position_for_tile(RECT tile, RECT border, SIZE maximum)
 {
-    RECT border = mora_get_invisible_border(hwnd);
     mora_tile_pos_t pos = {
         .x = tile.left - border.left,
         .y = tile.top - border.top,
@@ -162,8 +190,9 @@ static void mora_build_workspace_layout(const mora_monitor_t* monitor, mora_inde
 
     mora_layout_item_t* items = calloc(tile_count, sizeof(*items));
     mora_index_t* indices = calloc(tile_count, sizeof(*indices));
+    RECT* borders = calloc(tile_count, sizeof(*borders));
 
-    if (!items || !indices) {
+    if (!items || !indices || !borders) {
         mora_die_out_of_memory(L"Could not allocate minimum-size layout.");
     }
 
@@ -185,8 +214,9 @@ static void mora_build_workspace_layout(const mora_monitor_t* monitor, mora_inde
             (mora_window_constraints_t){ .minimum = { max(known->reported_minimum.cx, known->observed_minimum.cx),
                 max(known->reported_minimum.cy, known->observed_minimum.cy) } } :
             mora_window_constraints(window, monitor->hmonitor);
-        RECT border = mora_get_invisible_border(window->hwnd);
+        RECT border = mora_get_invisible_border(window);
 
+        borders[tile_index] = border;
         items[tile_index].minimum = (SIZE){ max(1, constraints.minimum.cx - border.left - border.right),
             max(1, constraints.minimum.cy - border.top - border.bottom) };
         items[tile_index].maximum = (SIZE){
@@ -226,12 +256,14 @@ static void mora_build_workspace_layout(const mora_monitor_t* monitor, mora_inde
         if (window->overflow) {
             continue;
         }
+        window->placement.layout_border = borders[i];
         mora_push_tiled_window(layout, (mora_tiled_window_t){
             .hwnd = window->hwnd,
-            .pos = mora_position_for_tile(window->hwnd, items[i].tile, window->placement.reported_maximum),
+            .pos = mora_position_for_tile(items[i].tile, borders[i], window->placement.reported_maximum),
         });
     }
 
+    free(borders);
     free(indices);
     free(items);
 }
@@ -370,18 +402,8 @@ static void mora_apply_tiles(const mora_tiling_layout_t* layout)
         RECT target = mora_tile_pos_rect(*pos);
 
         if (window->parked) {
-            if (!SetPropW(tile->hwnd, MORA_PROP_PARKED_FROM, mora_encode_prop(target.left))) {
-                continue;
-            }
-            if (!SetWindowPos(tile->hwnd, HWND_NOTOPMOST, mora_parking_left(), pos->y, pos->width, pos->height,
-                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)) {
-                mora_log_placement_failure(tile->hwnd, L"move rejected");
-                window->placement.failed = TRUE;
-            }
-            window->placement.target = target;
-            window->placement.verify = FALSE;
-            window->rect = target;
-            continue;
+            (void)RemovePropW(tile->hwnd, MORA_PROP_PARKED_FROM);
+            window->parked = FALSE;
         }
 
         if (!mora_place_window(tile->hwnd, target) &&
@@ -471,6 +493,16 @@ static BOOL mora_verify_tile(tracked_window_t* window)
     mora_remember_geometry(window, actual);
 
     if (mora_is_fullscreen_window(window->hwnd)) {
+        return TRUE;
+    }
+
+    RECT border = mora_query_invisible_border(window->hwnd);
+
+    if (mora_border_is_nonzero(border) && !EqualRect(&border, &placement->layout_border)) {
+        placement->border = border;
+        placement->border_dpi = mora_dpi_of_window(window->hwnd);
+        placement->border_known = TRUE;
+        g_state.workspaces[window->workspace_index].layout_dirty = TRUE;
         return TRUE;
     }
 

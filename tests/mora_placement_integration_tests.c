@@ -329,6 +329,43 @@ static void test_width_capped_window_is_centered_in_its_tile(void)
     TEST_ASSERT_INT_WITHIN(4, 314, (visible.top + visible.bottom) / 2);
 }
 
+static void test_moved_window_tiles_without_a_gap_cross_process(void)
+{
+    HWND stay = fixture(0, 0), other, moved;
+
+    TEST_ASSERT_TRUE(mora_manager_set_workspace_layout(0, (mora_layout_config_t){ MORA_LAYOUT_MAIN }));
+    mora_manager_tile();
+    pump_for(200);
+    TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 1));
+    TEST_ASSERT_TRUE(mora_manager_set_workspace_layout(1, (mora_layout_config_t){ MORA_LAYOUT_ROWS }));
+    other = fixture(0, 0);
+    moved = fixture(0, 0);
+    mora_manager_tile();
+    pump_for(300);
+    RECT source;
+
+    TEST_ASSERT_TRUE(GetWindowRect(moved, &source));
+    TEST_ASSERT_GREATER_THAN_INT(200, source.top);
+    TEST_ASSERT_TRUE(mora_manager_move_window_to_workspace(moved, 0));
+    TEST_ASSERT_TRUE(mora_manager_activate_workspace(0, 0));
+    pump_for(600);
+
+    RECT a, b, va, vb;
+
+    TEST_ASSERT_TRUE(GetWindowRect(moved, &a));
+    TEST_ASSERT_TRUE(GetWindowRect(stay, &b));
+    va = a;
+    vb = b;
+    TEST_ASSERT_TRUE(SUCCEEDED(DwmGetWindowAttribute(moved, DWMWA_EXTENDED_FRAME_BOUNDS, &va, sizeof(va))));
+    TEST_ASSERT_TRUE(SUCCEEDED(DwmGetWindowAttribute(stay, DWMWA_EXTENDED_FRAME_BOUNDS, &vb, sizeof(vb))));
+    /* Both windows share the top edge, meet without a gap, and fill the work area. */
+    TEST_ASSERT_INT_WITHIN(2, vb.top, va.top);
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(vb.left, va.right);
+    TEST_ASSERT_INT_WITHIN(2, 0, va.left);
+    TEST_ASSERT_INT_WITHIN(2, 700, vb.right);
+    (void)other;
+}
+
 int main(int argc, char** argv)
 {
     (void)SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
@@ -356,6 +393,7 @@ int main(int argc, char** argv)
     RUN_TEST(test_real_close_and_minimize_events_keep_an_empty_workspace);
     RUN_TEST(test_slow_minimum_query_is_bounded_and_uses_current_size);
     RUN_TEST(test_width_capped_window_is_centered_in_its_tile);
+    RUN_TEST(test_moved_window_tiles_without_a_gap_cross_process);
 
     return TESTS_END();
 }

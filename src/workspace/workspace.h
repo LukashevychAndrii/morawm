@@ -39,6 +39,12 @@ typedef struct {
     /* Last verified outer bounds and DPI. */
     RECT geometry;
     UINT geometry_dpi;
+
+    /* Last known invisible DWM border and the one used for the current tile. */
+    RECT border;
+    UINT border_dpi;
+    BOOL border_known;
+    RECT layout_border;
 } mora_placement_t;
 
 typedef struct {
