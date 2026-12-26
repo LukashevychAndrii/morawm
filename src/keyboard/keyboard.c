@@ -18,6 +18,7 @@ static const mora_key_binding_t bindings[] = {
     KEY(MOD_SHIFT, 'T', MORA_KEY_MANUAL, 0),
     KEY(0, 'R', MORA_KEY_RETILE, 0),
     KEY(MOD_SHIFT, VK_SPACE, MORA_KEY_FLOAT, 0),
+    KEY(0, 'F', MORA_KEY_MINIMIZE, 0),
     KEY(0, 'Q', MORA_KEY_CLOSE, 0),
     KEY(MOD_SHIFT, 'Q', MORA_KEY_QUIT, 0)
 };

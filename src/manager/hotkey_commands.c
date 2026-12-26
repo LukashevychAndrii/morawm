@@ -170,6 +170,10 @@ BOOL mora_manager_dispatch_hotkey(size_t id, HWND foreground, mora_index_t monit
     case MORA_KEY_FLOAT:
         return has_current && mora_manager_toggle_floating(foreground);
 
+    case MORA_KEY_MINIMIZE:
+        return mora_managed_foreground(foreground, workspace, FALSE) != MORA_INVALID_INDEX &&
+            PostMessageW(foreground, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+
     default:
         return FALSE;
     }

@@ -50,6 +50,7 @@ Everything is driven by **Alt** shortcuts, and the mouse keeps working as usual.
 | **Alt+Space** | Search for and launch an app |
 | **Alt+Shift+Space** | Float the focused window (press again to tile it) |
 | **Alt+Shift+T** | Turn tiling off / on for this workspace |
+| **Alt+F** | Minimize the focused window |
 | **Alt+Q** | Close the focused window |
 | **Alt+Shift+Q** | Quit MoraWM |
 
